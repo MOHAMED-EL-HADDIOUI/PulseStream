@@ -1,0 +1,13 @@
+apiVersion: v2
+name: pulsestream
+description: PulseStream app tier (API, dashboard) and Flink stream processing
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+keywords:
+  - streaming
+  - kafka
+  - flink
+  - lakehouse
+maintainers:
+  - name: PulseStream Platform

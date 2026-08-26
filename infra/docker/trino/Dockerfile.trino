@@ -1,0 +1,25 @@
+# ====================================================================
+# PulseStream Trino - lakehouse SQL engine (profile: streaming).
+# Build context = infra/docker/trino (see docker-compose.yml).
+# Iceberg catalog is JDBC (metadata in Postgres) with an S3/MinIO
+# warehouse; AWS credentials are injected as env vars on the service.
+# ====================================================================
+FROM trinodb/trino:436
+
+# Platform configuration (config.properties, jvm.config, node.properties,
+# log.properties and the catalogs/ directory).
+COPY config.properties /etc/trino/config.properties
+COPY jvm.config /etc/trino/jvm.config
+COPY node.properties /etc/trino/node.properties
+COPY log.properties /etc/trino/log.properties
+COPY catalog/ /etc/trino/catalog/
+
+# JDBC driver needed by the Iceberg JDBC catalog and postgres connector.
+# Supply-chain: the Maven Central .sha1 checksum is fetched and verified so a
+# tampered/failed download fails the build instead of shipping.
+RUN set -eux; \
+    url="https://repo1.maven.org/maven2/org/postgresql/postgresql/42.7.3/postgresql-42.7.3.jar"; \
+    out="/usr/lib/trino/plugin/iceberg/postgresql-42.7.3.jar"; \
+    curl -fsSL -o "$out" "$url"; \
+    curl -fsSL "$url.sha1" | tr -d ' \r\n' > /tmp/expected.sha1; \
+    echo "$(cat /tmp/expected.sha1)  $out" | sha1sum -c -

@@ -1,0 +1,135 @@
+# =============================================================================
+# PulseStream API -- FastAPI (REST + WebSocket), OAuth2/JWT, RBAC.
+# Contract: docs/DATA_CONTRACTS.md section 9. Port 8002.
+# Image is a placeholder -- see infra/k8s/README.md for the tagging workflow.
+# =============================================================================
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: api-config
+  namespace: pulsestream
+  labels:
+    app.kubernetes.io/name: api
+    app.kubernetes.io/part-of: pulsestream
+data:
+  # Non-secret connection settings. Names match the env contract
+  # (docs/DATA_CONTRACTS.md section 12 / .env.example).
+  KAFKA_BOOTSTRAP_SERVERS: "kafka:9092"
+  SCHEMA_REGISTRY_URL: "http://schema-registry:8080"
+  MINIO_ENDPOINT: "http://minio:9000"
+  ICEBERG_WAREHOUSE: "s3://pulse-stream/warehouse"
+  TRINO_URL: "http://trino:8080"
+  TRINO_USER: "pulse"
+  CLICKHOUSE_HOST: "clickhouse"
+  CLICKHOUSE_PORT: "8123"
+  CLICKHOUSE_DB: "pulsestream"
+  REDIS_URL: "redis://redis:6379/0"
+  MLFLOW_TRACKING_URI: "http://mlflow:5000"
+  API_PORT: "8002"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+  namespace: pulsestream
+  labels:
+    app.kubernetes.io/name: api
+    app.kubernetes.io/component: serving
+    app.kubernetes.io/part-of: pulsestream
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: api
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: api
+        app.kubernetes.io/component: serving
+        app.kubernetes.io/part-of: pulsestream
+    spec:
+      # runAsNonRoot: the API image is non-root, so it must declare
+      # a numeric non-root user (e.g. 1001). Set it in the Dockerfile.
+      securityContext:
+        runAsNonRoot: true
+      containers:
+        - name: api
+          # Placeholder image: build api/ + shared/ and push as
+          # pulsestream/api:<git-sha> -- see infra/k8s/README.md.
+          image: pulsestream/api:latest
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            seccompProfile:
+              type: RuntimeDefault
+          ports:
+            - name: http
+              containerPort: 8002
+          envFrom:
+            - configMapRef:
+                name: api-config
+            - secretRef:
+                name: pulsestream-secrets
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 30
+            periodSeconds: 20
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: api
+  namespace: pulsestream
+  labels:
+    app.kubernetes.io/name: api
+    app.kubernetes.io/part-of: pulsestream
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: api
+  ports:
+    - name: http
+      port: 8002
+      targetPort: http
+---
+# HorizontalPodAutoscaler: min 2, max 6, target 70% CPU.
+# The API is stateless (sink buffering lives in Kafka), so scaling out is safe.
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: api
+  namespace: pulsestream
+  labels:
+    app.kubernetes.io/name: api
+    app.kubernetes.io/part-of: pulsestream
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: api
+  minReplicas: 2
+  maxReplicas: 6
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70

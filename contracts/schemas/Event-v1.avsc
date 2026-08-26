@@ -1,0 +1,17 @@
+{
+  "type": "record",
+  "name": "Event",
+  "namespace": "io.pulsestream.events",
+  "doc": "IoT sensor reading / device status event. Contract v1.",
+  "fields": [
+    { "name": "event_id",    "type": "string",  "doc": "evt_<ulid>, globally unique" },
+    { "name": "event_type",  "type": "string",  "doc": "sensor_reading | device_status" },
+    { "name": "device_id",   "type": "string",  "doc": "device_<seq>, FK to dim_devices" },
+    { "name": "timestamp",   "type": "long",    "logicalType": "timestamp-millis", "doc": "event time, UTC" },
+    { "name": "temperature", "type": ["null", "double"], "default": null, "doc": "celsius, plausible range -50..150" },
+    { "name": "humidity",    "type": ["null", "double"], "default": null, "doc": "percent 0..100" },
+    { "name": "vibration",   "type": ["null", "double"], "default": null, "doc": "mm/s RMS" },
+    { "name": "pressure",    "type": ["null", "double"], "default": null, "doc": "kPa" },
+    { "name": "status",      "type": ["null", "string"], "default": null, "doc": "ok | warning | error (device_status events)" }
+  ]
+}

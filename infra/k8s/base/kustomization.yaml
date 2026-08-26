@@ -1,0 +1,39 @@
+# =============================================================================
+# PulseStream base kustomization.
+#   kubectl apply -k infra/k8s/base
+# Apply order is handled by kustomize dependencies where needed; the plain
+# order below is also the manual apply order (see README).
+#
+# Production: remove secrets.example.yaml from resources and manage
+# pulsestream-secrets via SOPS/Sealed Secrets instead.
+# =============================================================================
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: pulsestream
+
+commonLabels:
+  app.kubernetes.io/part-of: pulsestream
+
+resources:
+  - namespace.yaml
+  - secrets.example.yaml
+  # -- data services (core) --
+  - kafka-statefulset.yaml
+  - schema-registry.yaml
+  - postgres-statefulset.yaml
+  - minio-statefulset.yaml
+  - clickhouse-statefulset.yaml
+  - redis-deployment.yaml
+  - trino-deployment.yaml
+  # -- streaming --
+  - flink-deployment.yaml
+  # -- app tier --
+  - api-deployment.yaml
+  - dashboard-deployment.yaml
+  - ingress.yaml
+  # -- governance / ml --
+  - airflow-deployment.yaml
+  - mlflow-deployment.yaml
+  # -- security --
+  - network-policies.yaml

@@ -1,0 +1,16 @@
+{
+  "type": "record",
+  "name": "Transaction",
+  "namespace": "io.pulsestream.commerce",
+  "doc": "E-commerce transaction lifecycle event.",
+  "fields": [
+    { "name": "transaction_id", "type": "string",  "doc": "txn_<ulid>" },
+    { "name": "customer_id",    "type": "string",  "doc": "cust_<seq>" },
+    { "name": "amount",         "type": "double",  "doc": "order currency units" },
+    { "name": "currency",       "type": "string",  "default": "USD", "doc": "ISO-4217" },
+    { "name": "status",         "type": "string",  "doc": "created | completed | failed" },
+    { "name": "payment_method", "type": "string",  "doc": "card | wallet | bank_transfer | cash_on_delivery" },
+    { "name": "country",        "type": "string",  "doc": "ISO-3166 alpha-2" },
+    { "name": "timestamp",      "type": "long", "logicalType": "timestamp-millis", "doc": "event time, UTC" }
+  ]
+}

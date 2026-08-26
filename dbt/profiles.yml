@@ -1,0 +1,17 @@
+# PulseStream dbt profile — Trino over the Iceberg catalog.
+# Host resolves TRINO_HOST (default "trino", the compose service name);
+# the Trino server exposes the "iceberg" catalog backed by the JDBC catalog
+# in PostgreSQL and the "postgres" catalog for federated queries.
+
+pulsestream:
+  target: dev
+  outputs:
+    dev:
+      type: trino
+      host: "{{ env_var('TRINO_HOST', 'trino') }}"
+      port: 8080
+      user: "{{ env_var('TRINO_USER', 'pulse') }}"
+      catalog: iceberg
+      schema: gold
+      threads: 1
+      http_scheme: http

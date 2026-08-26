@@ -1,0 +1,37 @@
+<!-- ====================================================================
+  PulseStream ClickHouse user settings (profile: core).
+  Mounted at /etc/clickhouse-server/users.d/clickhouse-users.xml.
+  The password is read from the container environment (CLICKHOUSE_PASSWORD,
+  default "clickhouse" per docker-compose.yml) - never hardcoded here.
+==================================================================== -->
+<clickhouse>
+    <profiles>
+        <default>
+            <max_memory_usage>10000000000</max_memory_usage>
+            <load_balancing>random</load_balancing>
+        </default>
+    </profiles>
+    <users>
+        <default>
+            <password from_env="CLICKHOUSE_PASSWORD"></password>
+            <networks>
+                <ip>::/0</ip>
+            </networks>
+            <profile>default</profile>
+            <quota>default</quota>
+            <access_management>1</access_management>
+        </default>
+    </users>
+    <quotas>
+        <default>
+            <interval>
+                <duration>3600</duration>
+                <queries>0</queries>
+                <errors>0</errors>
+                <result_rows>0</result_rows>
+                <read_rows>0</read_rows>
+                <execution_time>0</execution_time>
+            </interval>
+        </default>
+    </quotas>
+</clickhouse>

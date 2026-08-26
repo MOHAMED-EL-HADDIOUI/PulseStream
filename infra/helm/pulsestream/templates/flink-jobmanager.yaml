@@ -1,0 +1,108 @@
+{{- if .Values.flink.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "pulsestream.fullname" . }}-flink-config
+  labels:
+    {{- include "pulsestream.componentLabels" (dict "root" . "component" "flink") | nindent 4 }}
+data:
+  FLINK_PROPERTIES: |
+    jobmanager.rpc.address: {{ include "pulsestream.fullname" . }}-flink-jobmanager
+    jobmanager.rpc.port: 6123
+    blob.server.port: 6124
+    taskmanager.rpc.port: 6122
+    taskmanager.numberOfTaskSlots: {{ .Values.flink.config.taskSlots }}
+    parallelism.default: {{ .Values.flink.config.parallelismDefault }}
+    state.backend.type: hashmap
+    state.checkpoints.dir: {{ .Values.flink.config.checkpointDir }}
+    state.savepoints.dir: {{ .Values.flink.config.savepointDir }}
+    execution.checkpointing.interval: {{ .Values.flink.config.checkpointInterval }}
+    execution.checkpointing.mode: EXACTLY_ONCE
+    state.checkpoints.num-retained: 3
+    restart-strategy.type: fixed-delay
+    restart-strategy.fixed-delay.attempts: 2147483647
+    restart-strategy.fixed-delay.delay: 10s
+    s3.endpoint: {{ .Values.flink.config.s3Endpoint }}
+    s3.path.style.access: true
+    fs.s3a.endpoint: {{ .Values.flink.config.s3Endpoint }}
+    fs.s3a.path.style.access: true
+    jobmanager.memory.process.size: {{ .Values.flink.config.jobmanagerMemory }}
+    taskmanager.memory.process.size: {{ .Values.flink.config.taskmanagerMemory }}
+    rest.address: 0.0.0.0
+    rest.port: 8081
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "pulsestream.fullname" . }}-flink-jobmanager
+  labels:
+    {{- include "pulsestream.componentLabels" (dict "root" . "component" "flink") | nindent 4 }}
+spec:
+  type: {{ .Values.flink.jobmanager.service.type }}
+  selector:
+    {{- include "pulsestream.componentSelectorLabels" (dict "root" . "component" "flink") | nindent 4 }}
+    flink-role: jobmanager
+  ports:
+    - name: ui
+      port: {{ .Values.flink.jobmanager.service.uiPort }}
+      targetPort: ui
+    - name: rpc
+      port: 6123
+      targetPort: rpc
+    - name: blob
+      port: 6124
+      targetPort: blob
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "pulsestream.fullname" . }}-flink-jobmanager
+  labels:
+    {{- include "pulsestream.componentLabels" (dict "root" . "component" "flink") | nindent 4 }}
+spec:
+  replicas: {{ .Values.flink.jobmanager.replicaCount }}
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "pulsestream.componentSelectorLabels" (dict "root" . "component" "flink") | nindent 6 }}
+      flink-role: jobmanager
+  template:
+    metadata:
+      labels:
+        {{- include "pulsestream.componentSelectorLabels" (dict "root" . "component" "flink") | nindent 8 }}
+        flink-role: jobmanager
+    spec:
+      {{- include "pulsestream.imagePullSecrets" . | nindent 6 }}
+      containers:
+        - name: jobmanager
+          image: "{{ .Values.flink.image.repository }}:{{ .Values.flink.image.tag }}"
+          imagePullPolicy: {{ .Values.flink.image.pullPolicy }}
+          args: ["jobmanager"]
+          ports:
+            - name: ui
+              containerPort: 8081
+            - name: rpc
+              containerPort: 6123
+            - name: blob
+              containerPort: 6124
+          envFrom:
+            - configMapRef:
+                name: {{ include "pulsestream.fullname" . }}-flink-config
+            {{- with .Values.existingSecret }}
+            - secretRef:
+                name: {{ . }}
+            {{- end }}
+          readinessProbe:
+            tcpSocket:
+              port: ui
+            initialDelaySeconds: 30
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket:
+              port: ui
+            initialDelaySeconds: 60
+            periodSeconds: 30
+          resources:
+            {{- toYaml .Values.flink.jobmanager.resources | nindent 12 }}
+{{- end }}

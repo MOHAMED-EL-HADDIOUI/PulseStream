@@ -1,0 +1,80 @@
+# Apicurio Schema Registry (Confluent-compatible ccompat API).
+# Required in-cluster because producers and Flink use Avro subjects;
+# SCHEMA_REGISTRY_URL in .env.example is part of the env contract.
+# In-cluster URL: http://schema-registry:8080 (compose mapped 8085 on host).
+apiVersion: v1
+kind: Service
+metadata:
+  name: schema-registry
+  namespace: pulsestream
+  labels:
+    app.kubernetes.io/name: schema-registry
+    app.kubernetes.io/part-of: pulsestream
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: schema-registry
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: schema-registry
+  namespace: pulsestream
+  labels:
+    app.kubernetes.io/name: schema-registry
+    app.kubernetes.io/component: contracts
+    app.kubernetes.io/part-of: pulsestream
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: schema-registry
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: schema-registry
+        app.kubernetes.io/component: contracts
+        app.kubernetes.io/part-of: pulsestream
+    spec:
+      securityContext:
+        runAsNonRoot: true
+      containers:
+        - name: schema-registry
+          # In-memory storage: parity with compose. For HA, switch to the
+          # sql/sqlstorage image pointed at Postgres before going to prod.
+          image: apicurio/apicurio-registry-mem:2.6.5.Final
+          securityContext:
+            allowPrivilegeEscalation: false
+            seccompProfile:
+              type: RuntimeDefault
+          ports:
+            - name: http
+              containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /health/ready
+              port: http
+            initialDelaySeconds: 20
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /health/live
+              port: http
+            initialDelaySeconds: 30
+            periodSeconds: 20
+          env:
+            # Empty string disables Apicurio's default auth audit-filter
+            # chain; the registry is reachable only inside the cluster.
+            - name: APICURIO_AUTHN_ENABLED
+              value: "false"
+          resources:
+            requests:
+              cpu: 200m
+              memory: 256Mi
+            limits:
+              cpu: "1"
+              memory: 512Mi

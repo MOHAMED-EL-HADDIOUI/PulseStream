@@ -1,0 +1,71 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements-dev.txt
+
+      - name: Lint (ruff check)
+        run: ruff check .
+
+      - name: Format check (ruff format)
+        run: ruff format --check shared producers quality models api benchmarks chaos scripts tests
+
+      - name: Typecheck (mypy)
+        run: mypy shared quality models api
+
+      - name: Unit tests (no docker services required)
+        run: python -m pytest tests -m "not integration and not e2e" -q
+
+      # Integration tests need Docker; GitHub-hosted runners have it.
+      - name: Integration tests (testcontainers)
+        run: python -m pytest tests/integration -q
+
+  dashboard:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: dashboard
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: dashboard/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck (tsc)
+        run: npm run typecheck
+
+      - name: Build
+        run: npm run build
+
+  compose-config:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate compose file (all profiles)
+        run: |
+          docker compose -f infra/docker/docker-compose.yml \
+            --profile core --profile streaming --profile app \
+            --profile quality --profile governance --profile observability \
+            --profile ml config --quiet

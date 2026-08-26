@@ -1,0 +1,137 @@
+version: 2
+
+models:
+  - name: device_metrics_hourly
+    description: >-
+      Hourly per-device sensor rollups over the silver enriched_events layer.
+      One row per device per hour.
+    columns:
+      - name: window_start
+        description: Hour bucket start (event time, UTC).
+        data_tests:
+          - not_null
+      - name: device_id
+        description: Device identifier from the device registry.
+        data_tests:
+          - not_null
+      - name: region
+        description: Region from dim_devices; UNKNOWN when unresolvable.
+        data_tests:
+          - not_null
+          - accepted_values:
+              values: ['CASA-01', 'CASA-02', 'RBAT-01', 'TNGR-01', 'AGDR-01', 'UNKNOWN']
+      - name: avg_temperature
+        description: Average temperature (C) over the hour.
+      - name: max_temperature
+        description: Maximum temperature (C) over the hour.
+      - name: avg_vibration
+        description: Average vibration (mm/s) over the hour.
+      - name: event_count
+        description: Number of events for the device in the hour.
+        data_tests:
+          - not_null
+      - name: error_count
+        description: Number of device_status=error events in the hour.
+        data_tests:
+          - not_null
+
+  - name: region_metrics_hourly
+    description: >-
+      Hourly per-region rollups with a federated anomaly count from
+      postgres.public.anomaly_incidents.
+    columns:
+      - name: window_start
+        description: Hour bucket start (event time, UTC).
+        data_tests:
+          - not_null
+      - name: region
+        description: Deployment region.
+        data_tests:
+          - not_null
+      - name: avg_temperature
+        description: Average temperature (C) across the region's devices.
+      - name: event_count
+        description: Total events in the region for the hour.
+        data_tests:
+          - not_null
+      - name: active_devices
+        description: Distinct devices that emitted events in the hour.
+        data_tests:
+          - not_null
+      - name: anomaly_count
+        description: >-
+          Anomaly alerts attributed to the region in the hour
+          (federated join to postgres.public.anomaly_incidents).
+        data_tests:
+          - not_null
+
+  - name: anomaly_summary_daily
+    description: >-
+      Daily rollup of anomaly alerts federated from
+      postgres.public.anomaly_incidents.
+    columns:
+      - name: day
+        description: Calendar day (UTC).
+        data_tests:
+          - not_null
+      - name: anomaly_type
+        description: Alert classification per the data contracts.
+        data_tests:
+          - not_null
+          - accepted_values:
+              values:
+                - SECURITY_ANOMALY
+                - PREDICTED_EQUIPMENT_FAILURE
+                - SENSOR_SPIKE
+                - ML_ANOMALY
+                - FRAUD_SUSPECT
+      - name: severity
+        description: Alert severity assigned by the producing job.
+        data_tests:
+          - not_null
+          - accepted_values:
+              values: ['low', 'medium', 'high', 'critical']
+      - name: region
+        description: Region of the affected entity; UNKNOWN when null upstream.
+        data_tests:
+          - not_null
+      - name: alert_count
+        description: Number of alerts of this type/severity/region that day.
+        data_tests:
+          - not_null
+      - name: affected_entities
+        description: Distinct entities (devices/customers/services) alerted.
+        data_tests:
+          - not_null
+
+  - name: daily_revenue
+    description: >-
+      Daily revenue rollups per country from silver transactions, with a
+      fraud-suspect count joined from the anomaly incident mirror.
+    columns:
+      - name: day
+        description: Calendar day (UTC).
+        data_tests:
+          - not_null
+      - name: country
+        description: ISO-3166 alpha-2 country (the "region" of this rollup).
+        data_tests:
+          - not_null
+      - name: revenue
+        description: Sum of amount over completed transactions.
+        data_tests:
+          - not_null
+      - name: completed_transactions
+        description: Count of completed transactions.
+        data_tests:
+          - not_null
+      - name: failed_transactions
+        description: Count of failed transactions.
+        data_tests:
+          - not_null
+      - name: fraud_suspects
+        description: >-
+          Distinct customers with a FRAUD_SUSPECT alert that transacted in
+          this country that day; 0 when none.
+        data_tests:
+          - not_null

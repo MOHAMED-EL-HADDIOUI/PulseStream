@@ -1,0 +1,108 @@
+# ClickHouse -- low-latency operational analytics (metrics_realtime,
+# anomalies, events_wide). DDL is owned by infra/docker/clickhouse/init/
+# 01_init.sql in compose; on K8s apply the same DDL once after first start:
+#   kubectl exec -n pulsestream clickhouse-0 -- clickhouse-client \
+#     --password $CLICKHOUSE_PASSWORD --multiquery < init.sql
+# (see docs/RUNBOOK.md, bootstrap procedure).
+apiVersion: v1
+kind: Service
+metadata:
+  name: clickhouse
+  namespace: pulsestream
+  labels:
+    app.kubernetes.io/name: clickhouse
+    app.kubernetes.io/part-of: pulsestream
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: clickhouse
+  ports:
+    - name: http
+      port: 8123
+      targetPort: http
+    - name: native
+      port: 9009
+      targetPort: native
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: clickhouse
+  namespace: pulsestream
+  labels:
+    app.kubernetes.io/name: clickhouse
+    app.kubernetes.io/component: analytics
+    app.kubernetes.io/part-of: pulsestream
+spec:
+  serviceName: clickhouse
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: clickhouse
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: clickhouse
+        app.kubernetes.io/component: analytics
+        app.kubernetes.io/part-of: pulsestream
+    spec:
+      terminationGracePeriodSeconds: 60
+      # runAsUser 101: clickhouse/clickhouse-server:24.8 runs `clickhouse`
+      # (uid 101) when given a non-root numeric user; DDL bootstrap (RUNBOOK)
+      # still uses `kubectl exec ... --user clickhouse`.
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 101
+        fsGroup: 101
+      containers:
+        - name: clickhouse
+          image: clickhouse/clickhouse-server:24.8-alpine
+          securityContext:
+            allowPrivilegeEscalation: false
+            seccompProfile:
+              type: RuntimeDefault
+          ports:
+            - name: http
+              containerPort: 8123
+            - name: native
+              containerPort: 9009
+          env:
+            - name: CLICKHOUSE_USER
+              valueFrom:
+                secretKeyRef:
+                  name: pulsestream-secrets
+                  key: CLICKHOUSE_USER
+            - name: CLICKHOUSE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: pulsestream-secrets
+                  key: CLICKHOUSE_PASSWORD
+          readinessProbe:
+            httpGet:
+              path: /ping
+              port: http
+            initialDelaySeconds: 15
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket:
+              port: http
+            initialDelaySeconds: 45
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 500m
+              memory: 1Gi
+            limits:
+              cpu: "2"
+              memory: 2Gi
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/clickhouse
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 20Gi

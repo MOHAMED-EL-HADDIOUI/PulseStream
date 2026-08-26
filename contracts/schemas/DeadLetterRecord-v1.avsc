@@ -1,0 +1,16 @@
+{
+  "type": "record",
+  "name": "DeadLetterRecord",
+  "namespace": "io.pulsestream.dlq",
+  "doc": "Envelope for every event that failed validation, enrichment or quality checks.",
+  "fields": [
+    { "name": "dlq_id",        "type": "string", "doc": "dlq_<ulid>" },
+    { "name": "source_topic",  "type": "string" },
+    { "name": "original_key",  "type": ["null", "string"], "default": null },
+    { "name": "failure_stage", "type": "string", "doc": "schema | quality | enrichment | sink" },
+    { "name": "failure_reason","type": "string", "doc": "machine-readable code, e.g. MISSING_REQUIRED_FIELD, OUT_OF_RANGE, UNKNOWN_DEVICE, DUPLICATE_EVENT" },
+    { "name": "details",       "type": ["null", "string"], "default": null, "doc": "JSON string with check specifics" },
+    { "name": "payload",       "type": "string", "doc": "original record as JSON string" },
+    { "name": "failed_at",     "type": "long", "logicalType": "timestamp-millis" }
+  ]
+}

@@ -1,0 +1,88 @@
+# ════════════════════════════════════════════════════════════════════
+# PulseStream topic registry — single source of truth.
+# Consumed by: scripts/bootstrap_topics.py, producers, Flink jobs (names),
+# benchmarks, chaos scenarios, docs/DATA_CONTRACTS.md.
+# ════════════════════════════════════════════════════════════════════
+version: 1
+
+defaults:
+  replication_factor: 1        # single-broker local topology; raise to 3 on K8s
+  cleanup_policy: delete
+
+topics:
+  # ── Raw ingestion lanes ────────────────────────────────────────────
+  - name: raw.events
+    partitions: 12
+    config: { retention.ms: 604800000 }        # 7 days
+    key: device_id
+    schema: Event
+    description: IoT sensor readings + device status events
+
+  - name: raw.transactions
+    partitions: 6
+    config: { retention.ms: 604800000 }
+    key: customer_id
+    schema: Transaction
+    description: E-commerce transaction lifecycle events (Avro, Flink lane)
+
+  - name: raw.logs
+    partitions: 6
+    config: { retention.ms: 259200000 }        # 3 days
+    key: service
+    schema: LogEntry
+    description: Application/service logs (auth, api, payment, gateway, worker)
+
+  # ── Processed lanes ────────────────────────────────────────────────
+  - name: validated.events
+    partitions: 12
+    config: { retention.ms: 259200000 }
+    key: device_id
+    schema: Event
+    description: Sensor events that passed schema + data-quality validation
+
+  - name: enriched.events
+    partitions: 12
+    config: { retention.ms: 259200000 }
+    key: device_id
+    schema: EnrichedEvent
+    description: Validated events joined with the device registry
+
+  # ── Serving lanes ──────────────────────────────────────────────────
+  - name: metrics.realtime
+    partitions: 6
+    config: { retention.ms: 604800000 }
+    key: window_key
+    schema: WindowMetric
+    description: Event-time windowed aggregations (5s / 5m / 1h)
+
+  - name: alerts.anomalies
+    partitions: 3
+    config: { retention.ms: 2592000000 }       # 30 days
+    key: entity_id
+    schema: AnomalyAlert
+    description: CEP + ML anomaly alerts (SECURITY_ANOMALY, PREDICTED_EQUIPMENT_FAILURE, ...)
+
+  - name: dead-letter.events
+    partitions: 3
+    config: { retention.ms: 1209600000 }       # 14 days
+    key: none
+    schema: DeadLetterRecord
+    description: Failed events with failure stage, reason and original payload
+
+  # ── Spark Structured Streaming demo lane (engine-comparison) ───────
+  # JSON by design: lets the Spark lane run without the Confluent Avro
+  # deserializer and makes the Flink-vs-Spark comparison apples-to-apples
+  # on processing semantics rather than serialization.
+  - name: raw.transactions.spark
+    partitions: 6
+    config: { retention.ms: 259200000 }
+    key: customer_id
+    schema: Transaction(JSON)
+    description: JSON mirror of raw.transactions feeding the Spark lane
+
+  - name: metrics.realtime.spark
+    partitions: 3
+    config: { retention.ms: 259200000 }
+    key: window_key
+    schema: SparkWindowMetric
+    description: Spark-lane windowed output used for engine comparison

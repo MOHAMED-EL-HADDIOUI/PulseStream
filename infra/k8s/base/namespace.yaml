@@ -1,0 +1,10 @@
+# PulseStream platform namespace.
+# All base manifests target this namespace; kustomization.yaml also sets it.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: pulsestream
+  labels:
+    app.kubernetes.io/part-of: pulsestream
+    # Convenience selector for ops: kubectl get pods -n pulsestream
+    pulsestream.io/tier: platform

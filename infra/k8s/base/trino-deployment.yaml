@@ -1,0 +1,170 @@
+# =============================================================================
+# Trino -- federated SQL over the Iceberg lakehouse (+ Postgres passthrough).
+# -----------------------------------------------------------------------------
+# Catalog files are mounted inline from a ConfigMap (compose mounted files
+# from infra/docker/trino/catalog). The iceberg catalog uses the JDBC catalog
+# backed by Postgres and warehouse s3://pulse-stream/warehouse, matching
+# docs/DATA_CONTRACTS.md section 5.
+# API queries (/v1/iceberg/*) go through trino:8080.
+# =============================================================================
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: trino-config
+  namespace: pulsestream
+  labels:
+    app.kubernetes.io/name: trino
+    app.kubernetes.io/part-of: pulsestream
+data:
+  node.properties: |
+    node.environment=pulsestream
+    node.data-dir=/data/trino
+  jvm.config: |
+    -server
+    -Xmx2G
+    -XX:+UseG1GC
+  config.properties: |
+    coordinator=true
+    node-scheduler.include-coordinator=true
+    http-server.http.port=8080
+    discovery.uri=http://localhost:8080
+    query.max-memory=2GB
+    query.max-memory-per-node=1GB
+  log.properties: |
+    io.trino=INFO
+  # -- Catalogs ---------------------------------------------------------------
+  iceberg.properties: |
+    connector.name=iceberg
+    iceberg.catalog.type=jdbc
+    iceberg.jdbc-catalog.driver-class=org.postgresql.Driver
+    iceberg.jdbc-catalog.connection-url=jdbc:postgresql://postgres:5432/pulsestream
+    iceberg.jdbc-catalog.default-warehouse-dir=s3://pulse-stream/warehouse
+    hive.s3.endpoint=http://minio:9000
+    hive.s3.path-style-access=true
+  postgres.properties: |
+    connector.name=postgresql
+    connection-url=jdbc:postgresql://postgres:5432/pulsestream
+    connection-user=${ENV:POSTGRES_USER}
+    connection-password=${ENV:POSTGRES_PASSWORD}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: trino
+  namespace: pulsestream
+  labels:
+    app.kubernetes.io/name: trino
+    app.kubernetes.io/part-of: pulsestream
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: trino
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: trino
+  namespace: pulsestream
+  labels:
+    app.kubernetes.io/name: trino
+    app.kubernetes.io/component: query-engine
+    app.kubernetes.io/part-of: pulsestream
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: trino
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: trino
+        app.kubernetes.io/component: query-engine
+        app.kubernetes.io/part-of: pulsestream
+    spec:
+      # runAsUser: trinodb/trino ships USER 1000 (trino); pin it so the pod
+      # never falls back to root on /data (node.data-dir in trino-config).
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        fsGroup: 1000
+      containers:
+        - name: trino
+          image: trinodb/trino:464
+          securityContext:
+            allowPrivilegeEscalation: false
+            seccompProfile:
+              type: RuntimeDefault
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            # Interpolated into postgres.properties via ${ENV:...}
+            - name: POSTGRES_USER
+              valueFrom:
+                secretKeyRef:
+                  name: pulsestream-secrets
+                  key: POSTGRES_USER
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: pulsestream-secrets
+                  key: POSTGRES_PASSWORD
+            # S3 access for the iceberg catalog (MinIO in-cluster)
+            - name: AWS_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: pulsestream-secrets
+                  key: AWS_ACCESS_KEY_ID
+            - name: AWS_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: pulsestream-secrets
+                  key: AWS_SECRET_ACCESS_KEY
+          readinessProbe:
+            httpGet:
+              path: /v1/info
+              port: http
+            initialDelaySeconds: 30
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /v1/info
+              port: http
+            initialDelaySeconds: 60
+            periodSeconds: 30
+          resources:
+            requests:
+              cpu: 500m
+              memory: 2Gi
+            limits:
+              cpu: "2"
+              memory: 3Gi
+          volumeMounts:
+            - name: config
+              mountPath: /etc/trino/node.properties
+              subPath: node.properties
+            - name: config
+              mountPath: /etc/trino/jvm.config
+              subPath: jvm.config
+            - name: config
+              mountPath: /etc/trino/config.properties
+              subPath: config.properties
+            - name: config
+              mountPath: /etc/trino/log.properties
+              subPath: log.properties
+            - name: config
+              mountPath: /etc/trino/catalog/iceberg.properties
+              subPath: iceberg.properties
+            - name: config
+              mountPath: /etc/trino/catalog/postgres.properties
+              subPath: postgres.properties
+      volumes:
+        - name: config
+          configMap:
+            name: trino-config

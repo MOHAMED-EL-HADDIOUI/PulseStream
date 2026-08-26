@@ -1,0 +1,18 @@
+{
+  "type": "record",
+  "name": "WindowMetric",
+  "namespace": "io.pulsestream.metrics",
+  "doc": "Event-time windowed aggregation emitted by Flink (5s/5m/1h windows over the sensor lane).",
+  "fields": [
+    { "name": "window_start", "type": "long", "logicalType": "timestamp-millis" },
+    { "name": "window_end",   "type": "long", "logicalType": "timestamp-millis" },
+    { "name": "window_size",  "type": "string", "doc": "5s | 5m | 1h" },
+    { "name": "device_id",    "type": ["null", "string"], "default": null, "doc": "null for region-level rollups" },
+    { "name": "region",       "type": "string" },
+    { "name": "metric_name",  "type": "string", "doc": "avg_temperature | avg_humidity | avg_vibration | event_count | error_count" },
+    { "name": "metric_value", "type": "double" },
+    { "name": "event_count",  "type": "long" },
+    { "name": "late_events",  "type": "long", "default": 0, "doc": "events admitted via allowedLateness/side output" },
+    { "name": "computed_at",  "type": "long", "logicalType": "timestamp-millis" }
+  ]
+}

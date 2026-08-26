@@ -1,0 +1,66 @@
+{{- if .Values.flink.enabled }}
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ include "pulsestream.fullname" . }}-flink-taskmanager
+  labels:
+    {{- include "pulsestream.componentLabels" (dict "root" . "component" "flink") | nindent 4 }}
+spec:
+  serviceName: {{ include "pulsestream.fullname" . }}-flink-taskmanager
+  replicas: {{ .Values.flink.taskmanager.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "pulsestream.componentSelectorLabels" (dict "root" . "component" "flink") | nindent 6 }}
+      flink-role: taskmanager
+  template:
+    metadata:
+      labels:
+        {{- include "pulsestream.componentSelectorLabels" (dict "root" . "component" "flink") | nindent 8 }}
+        flink-role: taskmanager
+    spec:
+      {{- include "pulsestream.imagePullSecrets" . | nindent 6 }}
+      containers:
+        - name: taskmanager
+          image: "{{ .Values.flink.image.repository }}:{{ .Values.flink.image.tag }}"
+          imagePullPolicy: {{ .Values.flink.image.pullPolicy }}
+          args: ["taskmanager"]
+          ports:
+            - name: rpc
+              containerPort: 6122
+          envFrom:
+            - configMapRef:
+                name: {{ include "pulsestream.fullname" . }}-flink-config
+            {{- with .Values.existingSecret }}
+            - secretRef:
+                name: {{ . }}
+            {{- end }}
+          readinessProbe:
+            tcpSocket:
+              port: rpc
+            initialDelaySeconds: 30
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket:
+              port: rpc
+            initialDelaySeconds: 60
+            periodSeconds: 30
+          resources:
+            {{- toYaml .Values.flink.taskmanager.resources | nindent 12 }}
+---
+# Headless service for stable taskmanager pod DNS.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "pulsestream.fullname" . }}-flink-taskmanager
+  labels:
+    {{- include "pulsestream.componentLabels" (dict "root" . "component" "flink") | nindent 4 }}
+spec:
+  clusterIP: None
+  selector:
+    {{- include "pulsestream.componentSelectorLabels" (dict "root" . "component" "flink") | nindent 4 }}
+    flink-role: taskmanager
+  ports:
+    - name: rpc
+      port: 6122
+      targetPort: rpc
+{{- end }}

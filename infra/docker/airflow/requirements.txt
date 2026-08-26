@@ -1,0 +1,9 @@
+# PulseStream Airflow extra dependencies.
+# Keep in sync with the repo requirements.txt extras used by DAG code.
+# psycopg2-binary is REQUIRED: the Airflow metadata DB connects with
+# postgresql+psycopg2://pulse:pulse@postgres:5432/pulsestream.
+# Versions must match the Airflow 2.9.1 constraints file used at build time
+# (see Dockerfile.airflow) so pip cannot upgrade apache-airflow itself.
+apache-airflow==2.9.1
+apache-airflow-providers-trino==5.6.3
+psycopg2-binary==2.9.9

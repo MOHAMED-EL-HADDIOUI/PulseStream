@@ -1,0 +1,38 @@
+# ====================================================================
+# PulseStream OpenTelemetry Collector configuration (profile: observability).
+# Mounted at /etc/otelcol-contrib/config.yaml.
+# Python services export OTLP traces/metrics here; the collector must be
+# best-effort: a missing/failed collector must not break any service.
+# ====================================================================
+
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+
+processors:
+  batch:
+    timeout: 5s
+    send_batch_size: 1024
+
+exporters:
+  logging:
+    verbosity: basic
+
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [logging]
+    metrics:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [logging]
+    logs:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [logging]

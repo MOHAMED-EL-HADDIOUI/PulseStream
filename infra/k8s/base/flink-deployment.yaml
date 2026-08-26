@@ -1,0 +1,257 @@
+# =============================================================================
+# Apache Flink -- session cluster (jobmanager + taskmanager).
+# -----------------------------------------------------------------------------
+# Differences vs compose:
+#   * checkpoints/savepoints go to s3://pulse-stream/flink-checkpoints
+#     (compose used file:///opt/flink/checkpoints) -- shared object storage
+#     is mandatory for exactly-once recovery across pod restarts.
+#   * Jobs are still submitted via scripts/submit_flink_jobs.py against
+#     flink-jobmanager:8081 (REST).
+# =============================================================================
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: flink-config
+  namespace: pulsestream
+  labels:
+    app.kubernetes.io/name: flink
+    app.kubernetes.io/part-of: pulsestream
+data:
+  # Shared by jobmanager and taskmanager; values follow the fault-tolerance
+  # contract in docs/ARCHITECTURE.md (10s checkpoints, EXACTLY_ONCE,
+  # fixed-delay infinite restarts).
+  FLINK_PROPERTIES: |
+    jobmanager.rpc.address: flink-jobmanager
+    jobmanager.rpc.port: 6123
+    blob.server.port: 6124
+    taskmanager.rpc.port: 6122
+    taskmanager.numberOfTaskSlots: 4
+    parallelism.default: 2
+
+    # -- Exactly-once checkpointing to S3 (MinIO in-cluster, real S3 on AWS)
+    state.backend.type: hashmap
+    state.checkpoints.dir: s3://pulse-stream/flink-checkpoints
+    state.savepoints.dir: s3://pulse-stream/flink-savepoints
+    execution.checkpointing.interval: 10s
+    execution.checkpointing.mode: EXACTLY_ONCE
+    execution.checkpointing.min-pause: 5s
+    state.checkpoints.num-retained: 3
+
+    # -- Restart strategy: fixed-delay, infinite attempts, 10s backoff
+    restart-strategy.type: fixed-delay
+    restart-strategy.fixed-delay.attempts: 2147483647
+    restart-strategy.fixed-delay.delay: 10s
+
+    # -- S3 filesystem (MinIO endpoint inside the cluster)
+    s3.endpoint: http://minio:9000
+    s3.path.style.access: true
+    fs.s3a.endpoint: http://minio:9000
+    fs.s3a.path.style.access: true
+
+    # -- Memory
+    jobmanager.memory.process.size: 1600m
+    taskmanager.memory.process.size: 2048m
+
+    # -- Web UI
+    rest.address: 0.0.0.0
+    rest.port: 8081
+    web.submit.enable: true
+---
+# JobManager REST UI + RPC: flink-jobmanager:8081
+apiVersion: v1
+kind: Service
+metadata:
+  name: flink-jobmanager
+  namespace: pulsestream
+  labels:
+    app.kubernetes.io/name: flink
+    app.kubernetes.io/component: jobmanager
+    app.kubernetes.io/part-of: pulsestream
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: flink
+    app.kubernetes.io/component: jobmanager
+  ports:
+    - name: ui
+      port: 8081
+      targetPort: ui
+    - name: rpc
+      port: 6123
+      targetPort: rpc
+    - name: blob
+      port: 6124
+      targetPort: blob
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: flink-jobmanager
+  namespace: pulsestream
+  labels:
+    app.kubernetes.io/name: flink
+    app.kubernetes.io/component: jobmanager
+    app.kubernetes.io/part-of: pulsestream
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: flink
+      app.kubernetes.io/component: jobmanager
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: flink
+        app.kubernetes.io/component: jobmanager
+        app.kubernetes.io/part-of: pulsestream
+    spec:
+      # flink:1.18.* ships USER 9999 (flink); pin it so the pod never falls
+      # back to root for /opt/flink/checkpoints and the blob server.
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 9999
+        fsGroup: 9999
+      containers:
+        - name: jobmanager
+          image: flink:1.18.1-scala_2.12-java11
+          args: ["jobmanager"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            seccompProfile:
+              type: RuntimeDefault
+          ports:
+            - name: ui
+              containerPort: 8081
+            - name: rpc
+              containerPort: 6123
+            - name: blob
+              containerPort: 6124
+          env:
+            - name: AWS_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: pulsestream-secrets
+                  key: AWS_ACCESS_KEY_ID
+            - name: AWS_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: pulsestream-secrets
+                  key: AWS_SECRET_ACCESS_KEY
+            - name: AWS_REGION
+              value: "us-east-1"
+          envFrom:
+            - configMapRef:
+                name: flink-config
+          readinessProbe:
+            tcpSocket:
+              port: ui
+            initialDelaySeconds: 30
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket:
+              port: ui
+            initialDelaySeconds: 60
+            periodSeconds: 30
+          resources:
+            requests:
+              cpu: 500m
+              memory: 1536Mi
+            limits:
+              cpu: "2"
+              memory: 2Gi
+---
+# Headless service for the taskmanager StatefulSet (stable pod DNS).
+apiVersion: v1
+kind: Service
+metadata:
+  name: flink-taskmanager
+  namespace: pulsestream
+  labels:
+    app.kubernetes.io/name: flink
+    app.kubernetes.io/component: taskmanager
+    app.kubernetes.io/part-of: pulsestream
+spec:
+  clusterIP: None
+  selector:
+    app.kubernetes.io/name: flink
+    app.kubernetes.io/component: taskmanager
+  ports:
+    - name: rpc
+      port: 6122
+      targetPort: rpc
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: flink-taskmanager
+  namespace: pulsestream
+  labels:
+    app.kubernetes.io/name: flink
+    app.kubernetes.io/component: taskmanager
+    app.kubernetes.io/part-of: pulsestream
+spec:
+  serviceName: flink-taskmanager
+  # Scale horizontally for more slots: each replica adds
+  # taskmanager.numberOfTaskSlots (4) task slots.
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: flink
+      app.kubernetes.io/component: taskmanager
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: flink
+        app.kubernetes.io/component: taskmanager
+        app.kubernetes.io/part-of: pulsestream
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 9999
+        fsGroup: 9999
+      containers:
+        - name: taskmanager
+          image: flink:1.18.1-scala_2.12-java11
+          args: ["taskmanager"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            seccompProfile:
+              type: RuntimeDefault
+          ports:
+            - name: rpc
+              containerPort: 6122
+          env:
+            - name: AWS_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: pulsestream-secrets
+                  key: AWS_ACCESS_KEY_ID
+            - name: AWS_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: pulsestream-secrets
+                  key: AWS_SECRET_ACCESS_KEY
+            - name: AWS_REGION
+              value: "us-east-1"
+          envFrom:
+            - configMapRef:
+                name: flink-config
+          readinessProbe:
+            tcpSocket:
+              port: rpc
+            initialDelaySeconds: 30
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket:
+              port: rpc
+            initialDelaySeconds: 60
+            periodSeconds: 30
+          resources:
+            requests:
+              cpu: "1"
+              memory: 2Gi
+            limits:
+              cpu: "2"
+              memory: 2560Mi

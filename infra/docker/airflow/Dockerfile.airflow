@@ -1,0 +1,28 @@
+# ====================================================================
+# PulseStream Airflow image (profile: governance).
+# Build context = infra/docker/airflow (see docker-compose.yml).
+# The local Dockerfile has no repo files in its context, so the Python
+# requirements list is inlined here. Keep it in sync with the repo
+# requirements.txt extras used by DAG code (psycopg2 is REQUIRED for
+# the Postgres metadata DB connection: postgresql+psycopg2://...).
+# ====================================================================
+FROM apache/airflow:2.9.1-python3.11
+
+USER root
+
+# Compiler toolchain for building psycopg2-binary and trino provider deps.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends gcc libpq-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+USER airflow
+
+COPY --chown=airflow:root requirements.txt /tmp/requirements-pulsestream.txt
+
+# Install against the official Airflow 2.9.1 constraints file. Without it,
+# pip resolves the latest provider, which upgrades apache-airflow itself
+# (e.g. to 3.3.1) on top of the 2.9.1 base image and breaks the CLI.
+ARG CONSTRAINT_URL="https://raw.githubusercontent.com/apache/airflow/constraints-2.9.1/constraints-3.11.txt"
+RUN curl -sfSL -o /tmp/constraints.txt "$CONSTRAINT_URL" \
+    && pip install --no-cache-dir -c /tmp/constraints.txt -r /tmp/requirements-pulsestream.txt \
+    && rm /tmp/requirements-pulsestream.txt /tmp/constraints.txt

@@ -1,0 +1,57 @@
+# -- Python ---------------------------------------------------------
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# -- Env / secrets --------------------------------------------------
+.env
+.env.local
+*.pem
+*.key
+
+# -- Node / dashboard -----------------------------------------------
+node_modules/
+dashboard/dist/
+npm-debug.log*
+
+# -- Java / Flink ----------------------------------------------------
+flink/target/
+*.class
+dependency-reduced-pom.xml
+
+# -- dbt --------------------------------------------------------------
+dbt/target/
+dbt/logs/
+dbt/dbt_packages/
+
+# -- Data / runtime artifacts ----------------------------------------
+data/local/
+checkpoints/
+models/artifacts/
+mlruns/
+metastore_db/
+derby.log
+spark-warehouse/
+
+# -- Terraform --------------------------------------------------------
+.terraform/
+*.tfstate
+*.tfstate.backup
+*.tfvars
+!infra/terraform/**/*.tfvars.example
+
+# -- Editors / OS -----------------------------------------------------
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

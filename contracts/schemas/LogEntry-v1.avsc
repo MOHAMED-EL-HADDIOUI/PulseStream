@@ -1,0 +1,17 @@
+{
+  "type": "record",
+  "name": "LogEntry",
+  "namespace": "io.pulsestream.ops",
+  "doc": "Application/service log event. Carries auth, api and system events used by the security CEP.",
+  "fields": [
+    { "name": "log_id",      "type": "string", "doc": "log_<ulid>" },
+    { "name": "service",     "type": "string", "doc": "auth | api | payment | gateway | worker" },
+    { "name": "level",       "type": "string", "doc": "DEBUG | INFO | WARN | ERROR" },
+    { "name": "message",     "type": "string" },
+    { "name": "user_id",     "type": ["null", "string"], "default": null, "doc": "user_<seq> when the event is user-scoped" },
+    { "name": "country",     "type": ["null", "string"], "default": null, "doc": "request origin country (auth events)" },
+    { "name": "amount",      "type": ["null", "double"], "default": null, "doc": "transaction amount for payment events" },
+    { "name": "latency_ms",  "type": ["null", "long"],   "default": null, "doc": "api events: request latency" },
+    { "name": "timestamp",   "type": "long", "logicalType": "timestamp-millis" }
+  ]
+}

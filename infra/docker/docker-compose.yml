@@ -1,0 +1,718 @@
+# ====================================================================
+# PulseStream - Docker Compose (single source of truth for the local
+# platform topology). See docs/DATA_CONTRACTS.md sections 4/5/6/11/12/13.
+#
+# IMPORTANT - environment:
+#   Compose interpolates ${VAR} from the repo-root `.env`. Every variable
+#   below has a default that matches .env.example, so `docker compose config`
+#   works even before a .env exists. At RUNTIME the Python/Airflow services
+#   also load the full contract via `env_file: ../../.env` (marked
+#   required:false so config parsing never hard-fails). Run:
+#       cp .env.example .env
+#   before bringing up the stack.
+#
+# Profile matrix (Makefile wraps these; paths/profiles are FIXED):
+#   core          kafka, registry, postgres, minio, clickhouse, redis
+#   streaming     flink, trino, spark
+#   app           api, feature-store, ingest, dashboard
+#   quality       quality-service
+#   governance    airflow (+ quality via make up-governance)
+#   observability prometheus, grafana, exporters, otel-collector
+#   ml            mlflow
+# ====================================================================
+
+x-python-build: &python-build
+  build:
+    context: ../..
+    dockerfile: infra/docker/Dockerfile.python
+  image: pulsestream/python:dev
+
+x-flink-build: &flink-build
+  build:
+    context: ./flink
+    dockerfile: Dockerfile.flink
+  image: pulsestream/flink:dev
+
+x-spark-build: &spark-build
+  build:
+    context: ./spark
+    dockerfile: Dockerfile.spark
+  image: pulsestream/spark:dev
+
+x-airflow-build: &airflow-build
+  build:
+    context: ./airflow
+    dockerfile: Dockerfile.airflow
+  image: pulsestream/airflow:dev
+
+# Shared contract env for the Python services (interpolated with defaults so
+# the stack also configures cleanly when no .env is present yet).
+x-python-env: &python-env
+  KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092}
+  SCHEMA_REGISTRY_URL: ${SCHEMA_REGISTRY_URL:-http://schema-registry:8080}
+  # In-container overrides for the *_HOST variants shared/config.py reads —
+  # required because env_file: ../../.env also injects the host-side values
+  # (localhost:9094 etc.), which point at nothing from inside the network.
+  # `environment` outranks `env_file` in Compose precedence.
+  KAFKA_BOOTSTRAP_SERVERS_HOST: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092}
+  SCHEMA_REGISTRY_URL_HOST: ${SCHEMA_REGISTRY_URL:-http://schema-registry:8080}
+  TRINO_URL_HOST: ${TRINO_URL:-http://trino:8080}
+  MLFLOW_TRACKING_URI_HOST: ${MLFLOW_TRACKING_URI:-http://mlflow:5000}
+  POSTGRES_HOST: ${POSTGRES_HOST:-postgres}
+  POSTGRES_PORT: ${POSTGRES_PORT:-5432}
+  POSTGRES_USER: ${POSTGRES_USER:-pulse}
+  POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-pulse}
+  POSTGRES_DB: ${POSTGRES_DB:-pulsestream}
+  CLICKHOUSE_HOST: ${CLICKHOUSE_HOST:-clickhouse}
+  CLICKHOUSE_PORT: ${CLICKHOUSE_PORT:-8123}
+  CLICKHOUSE_DB: ${CLICKHOUSE_DB:-pulsestream}
+  CLICKHOUSE_USER: ${CLICKHOUSE_USER:-default}
+  CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-clickhouse}
+  REDIS_URL: ${REDIS_URL:-redis://:${REDIS_PASSWORD:-pulsestream-redis}@redis:6379/0}
+  TRINO_URL: ${TRINO_URL:-http://trino:8080}
+  MINIO_ENDPOINT: ${MINIO_ENDPOINT:-http://minio:9000}
+  AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-pulsestream}
+  AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-pulsestream-secret}
+  AWS_REGION: ${AWS_REGION:-us-east-1}
+  ICEBERG_WAREHOUSE: ${ICEBERG_WAREHOUSE:-s3://pulse-stream/warehouse}
+  MLFLOW_TRACKING_URI: ${MLFLOW_TRACKING_URI:-http://mlflow:5000}
+  FEATURE_STORE_URL: ${FEATURE_STORE_URL:-http://feature-store:8001}
+  OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://otel-collector:4317}
+  OTEL_SERVICE_NAME_DEFAULT: ${OTEL_SERVICE_NAME_DEFAULT:-pulsestream}
+
+services:
+  # ================================================================
+  # PROFILE: core - event backbone, registries, stores
+  # ================================================================
+  kafka:
+    image: apache/kafka:3.7.0
+    profiles: [core]
+    restart: unless-stopped
+    # Host bind restricted to loopback: only host-side producers/scripts use
+    # this port (containers reach Kafka over the internal network).
+    ports:
+      - "127.0.0.1:9094:9094"
+    environment:
+      KAFKA_NODE_ID: "1"
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,EXTERNAL://:9094
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,EXTERNAL://localhost:9094
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      CLUSTER_ID: ${KAFKA_CLUSTER_ID:-MkU3OEVBNTcwNTJENDM2Qk}
+      # Single-broker local topology (contracts/topics.yaml replication_factor=1).
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: "1"
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      # Per-topic retention is set by scripts/bootstrap_topics.py from
+      # contracts/topics.yaml; keep the broker default out of the way.
+      KAFKA_LOG_RETENTION_MS: "604800000"
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 || exit 1"]
+      interval: 15s
+      timeout: 15s
+      retries: 10
+      start_period: 40s
+
+  registry-db:
+    image: postgres:16-alpine
+    profiles: [core]
+    # Internal only - no host port. Backs the Apicurio SQL registry.
+    environment:
+      POSTGRES_DB: apicurio
+      POSTGRES_USER: apicurio
+      POSTGRES_PASSWORD: apicurio
+    volumes:
+      - registry-pg-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U apicurio -d apicurio || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
+  schema-registry:
+    # If this tag is unavailable, fall back to the in-memory image (dev only):
+    #   apicurio/apicurio-registry-mem:2.5.11.Final
+    image: apicurio/apicurio-registry-sql:2.5.11.Final
+    profiles: [core]
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8085:8080"
+    environment:
+      REGISTRY_DATASOURCE_URL: jdbc:postgresql://registry-db:5432/apicurio
+      REGISTRY_DATASOURCE_USERNAME: apicurio
+      REGISTRY_DATASOURCE_PASSWORD: apicurio
+      REGISTRY_DATASOURCE_DRIVER: org.postgresql.Driver
+    depends_on:
+      registry-db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8080/apis/registry/v2/system/info || exit 1"]
+      interval: 15s
+      timeout: 10s
+      retries: 12
+      start_period: 45s
+
+  postgres:
+    image: postgres:16-alpine
+    profiles: [core]
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:5432:5432"
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-pulse}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-pulse}
+      POSTGRES_DB: ${POSTGRES_DB:-pulsestream}
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-pulse} -d ${POSTGRES_DB:-pulsestream} || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
+  minio:
+    image: minio/minio:RELEASE.2024-05-10T01-41-38Z
+    profiles: [core]
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:9000:9000"
+      - "127.0.0.1:9001:9001"
+    # NOTE: server API on :9000, console on :9001 (do NOT point the console at :9000).
+    command: server /data --address ":9000" --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-pulsestream}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-pulsestream-secret}
+    volumes:
+      - minio-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:9000/minio/health/live || exit 1"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 30s
+
+  minio-init:
+    image: minio/mc
+    profiles: [core]
+    restart: "no"
+    depends_on:
+      minio:
+        condition: service_healthy
+    entrypoint: /bin/sh
+    command: >
+      -c "mc alias set local http://minio:9000 ${MINIO_ROOT_USER:-pulsestream} ${MINIO_ROOT_PASSWORD:-pulsestream-secret} &&
+          mc mb --ignore-existing local/pulse-stream &&
+          echo 'minio bucket pulse-stream ready'"
+
+  clickhouse:
+    image: clickhouse/clickhouse-server:24.3
+    profiles: [core]
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8123:8123"
+      - "127.0.0.1:9009:9000"
+    environment:
+      CLICKHOUSE_DB: ${CLICKHOUSE_DB:-pulsestream}
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:-default}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-clickhouse}
+    volumes:
+      - ch-data:/var/lib/clickhouse
+      - ./clickhouse/init/01_init.sql:/docker-entrypoint-initdb.d/01_init.sql:ro
+      - ./clickhouse/users.d/clickhouse-users.xml:/etc/clickhouse-server/users.d/clickhouse-users.xml:ro
+    healthcheck:
+      test: ["CMD-SHELL", "clickhouse-client --user $${CLICKHOUSE_USER:-default} --password $${CLICKHOUSE_PASSWORD:-clickhouse} --query 'SELECT 1' || exit 1"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 40s
+
+  redis:
+    image: redis:7-alpine
+    profiles: [core]
+    restart: unless-stopped
+    # Require a password (feature-store hashes are a documented contract) and
+    # persist to a volume so the store survives restarts.
+    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:-pulsestream-redis}", "--appendonly", "no"]
+    ports:
+      - "127.0.0.1:6379:6379"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a $${REDIS_PASSWORD:-pulsestream-redis} ping || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  # ================================================================
+  # PROFILE: streaming - Flink session cluster, Trino, Spark
+  # ================================================================
+  jobmanager:
+    <<: *flink-build
+    profiles: [streaming]
+    restart: unless-stopped
+    ports:
+      - "8084:8081"
+    command: jobmanager
+    environment:
+      FLINK_PROPERTIES: |
+        jobmanager.rpc.address: jobmanager
+        state.checkpoints.dir: file:///opt/flink/checkpoints
+        state.backend: hashmap
+        execution.checkpointing.interval: 10s
+        execution.checkpointing.mode: EXACTLY_ONCE
+        restart-strategy: fixed-delay
+        restart-strategy.fixed-delay.attempts: 2147483647
+        restart-strategy.fixed-delay.delay: 10s
+        jobmanager.memory.process.size: 1600m
+        classloader.resolve-order: parent-first
+        # Expose Flink metrics on :9249 for the prometheus scrape target.
+        metrics.reporters: prom
+        metrics.reporter.prom.factory.class: org.apache.flink.metrics.prometheus.PrometheusReporterFactory
+        metrics.reporter.prom.port: 9249
+    volumes:
+      - flink-checkpoints:/opt/flink/checkpoints
+      # Job jars may not exist yet; scripts/submit_flink_jobs.py uploads via REST anyway.
+      - ../../flink/target:/opt/flink/usrlib
+    depends_on:
+      kafka:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8081/overview || exit 1"]
+      interval: 15s
+      timeout: 10s
+      retries: 12
+      start_period: 45s
+
+  taskmanager:
+    <<: *flink-build
+    profiles: [streaming]
+    restart: unless-stopped
+    command: taskmanager
+    environment:
+      FLINK_PROPERTIES: |
+        jobmanager.rpc.address: jobmanager
+        taskmanager.numberOfTaskSlots: 12
+        taskmanager.memory.process.size: 2048m
+        taskmanager.memory.jvm-metaspace.size: 512m
+        pekko.ask.timeout: 60 s
+        classloader.resolve-order: parent-first
+        # Expose Flink metrics on :9249 for the prometheus scrape target.
+        metrics.reporters: prom
+        metrics.reporter.prom.factory.class: org.apache.flink.metrics.prometheus.PrometheusReporterFactory
+        metrics.reporter.prom.port: 9249
+    volumes:
+      - flink-checkpoints:/opt/flink/checkpoints
+    depends_on:
+      jobmanager:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "ps aux | grep -v grep | grep -q TaskManagerRunner || exit 1"]
+      interval: 20s
+      timeout: 10s
+      retries: 10
+      start_period: 60s
+
+  spark-master:
+    <<: *spark-build
+    profiles: [streaming]
+    restart: unless-stopped
+    ports:
+      - "18080:8080"
+    command: /opt/spark/bin/spark-class org.apache.spark.deploy.master.Master
+    environment:
+      SPARK_NO_DAEMONIZE: "true"
+    volumes:
+      - ../../spark:/opt/pulsestream/spark_jobs:ro
+      - spark-checkpoints:/opt/spark/checkpoints
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8080/ || exit 1"]
+      interval: 20s
+      timeout: 10s
+      retries: 10
+      start_period: 40s
+
+  spark-worker:
+    <<: *spark-build
+    profiles: [streaming]
+    restart: unless-stopped
+    command: /opt/spark/bin/spark-class org.apache.spark.deploy.worker.Worker spark://spark-master:7077
+    environment:
+      SPARK_NO_DAEMONIZE: "true"
+    volumes:
+      - ../../spark:/opt/pulsestream/spark_jobs:ro
+      - spark-checkpoints:/opt/spark/checkpoints
+    depends_on:
+      - spark-master
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/localhost/8081' || exit 1"]
+      interval: 20s
+      timeout: 10s
+      retries: 10
+      start_period: 40s
+
+  trino:
+    restart: unless-stopped
+    build:
+      context: ./trino
+      dockerfile: Dockerfile.trino
+    image: pulsestream/trino:dev
+    profiles: [streaming]
+    ports:
+      - "8083:8080"
+    # AWS creds for the MinIO-backed Iceberg warehouse (s3://pulse-stream).
+    environment:
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-pulsestream}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-pulsestream-secret}
+      AWS_REGION: ${AWS_REGION:-us-east-1}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "trino", "--execute", "SELECT 1"]
+      interval: 20s
+      timeout: 15s
+      retries: 12
+      start_period: 60s
+
+  # ================================================================
+  # PROFILE: app - API, feature store, ingest, dashboard
+  # ================================================================
+  api:
+    <<: *python-build
+    profiles: [app]
+    restart: unless-stopped
+    ports:
+      - "${API_PORT:-8002}:8002"
+      - "9102:9102"
+      - "9107:9107"
+    command: >
+      sh -c "python -m api.sink_service & uvicorn api.main:app --host 0.0.0.0 --port 8002"
+    environment:
+      <<: *python-env
+      API_JWT_SECRET: ${API_JWT_SECRET:-change-me-in-production}
+      API_PORT: "8002"
+      OTEL_SERVICE_NAME: api
+    env_file:
+      - path: ../../.env
+        required: false
+    depends_on:
+      kafka:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      clickhouse:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      # Trino is optional for the API (iceberg query endpoints); do not hard-block.
+      trino:
+        condition: service_started
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8002/health', timeout=5)\" || exit 1"]
+      interval: 20s
+      timeout: 10s
+      retries: 10
+      start_period: 40s
+
+  feature-store:
+    <<: *python-build
+    profiles: [app]
+    restart: unless-stopped
+    ports:
+      - "8001:8001"
+      - "9104:9104"
+      - "9108:9108"
+    command: >
+      sh -c "python -m models.feature_extractor & python -m models.scoring_service & python -m uvicorn models.feature_store_api:app --host 0.0.0.0 --port 8001"
+    environment:
+      <<: *python-env
+      OTEL_SERVICE_NAME: feature-store
+    env_file:
+      - path: ../../.env
+        required: false
+    depends_on:
+      kafka:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8001/health', timeout=5)\" || exit 1"]
+      interval: 20s
+      timeout: 10s
+      retries: 10
+      start_period: 40s
+
+  ingest:
+    <<: *python-build
+    profiles: [app]
+    restart: unless-stopped
+    ports:
+      - "${INGEST_PORT:-8090}:8090"
+      - "9105:9105"
+    command: uvicorn api.ingest:app --host 0.0.0.0 --port 8090
+    environment:
+      <<: *python-env
+      INGEST_PORT: "8090"
+      OTEL_SERVICE_NAME: ingest
+    env_file:
+      - path: ../../.env
+        required: false
+    depends_on:
+      kafka:
+        condition: service_healthy
+      schema-registry:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8090/health', timeout=5)\" || exit 1"]
+      interval: 20s
+      timeout: 10s
+      retries: 10
+      start_period: 40s
+
+  dashboard:
+    restart: unless-stopped
+    build:
+      context: ../..
+      dockerfile: infra/docker/Dockerfile.dashboard
+    image: pulsestream/dashboard:dev
+    profiles: [app]
+    ports:
+      - "${DASHBOARD_PORT:-3000}:3000"
+    # Static nginx build - talks to the API from the browser, no container deps.
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost:3000/ || exit 1"]
+      interval: 20s
+      timeout: 10s
+      retries: 10
+      start_period: 20s
+
+  # ================================================================
+  # PROFILE: quality
+  # ================================================================
+  quality-service:
+    <<: *python-build
+    profiles: [quality]
+    restart: unless-stopped
+    ports:
+      - "9103:9103"
+    command: python -m quality.service
+    environment:
+      <<: *python-env
+      OTEL_SERVICE_NAME: quality
+    env_file:
+      - path: ../../.env
+        required: false
+    depends_on:
+      kafka:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:9103/metrics', timeout=5)\" || exit 1"]
+      interval: 20s
+      timeout: 10s
+      retries: 10
+      start_period: 40s
+
+  # ================================================================
+  # PROFILE: governance - Airflow
+  # ================================================================
+  airflow-init:
+    <<: *airflow-build
+    profiles: [governance]
+    restart: "no"
+    environment: &airflow-env
+      AIRFLOW__CORE__EXECUTOR: ${AIRFLOW__CORE__EXECUTOR:-LocalExecutor}
+      AIRFLOW__CORE__FERNET_KEY: ${AIRFLOW__CORE__FERNET_KEY:-}
+      AIRFLOW__WEBSERVER__SECRET_KEY: ${AIRFLOW__WEBSERVER__SECRET_KEY:-pulsestream-airflow}
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${POSTGRES_USER:-pulse}:${POSTGRES_PASSWORD:-pulse}@postgres:5432/${POSTGRES_DB:-pulsestream}
+      AIRFLOW_CONN_POSTGRES_DEFAULT: ${AIRFLOW_CONN_POSTGRES_DEFAULT:-postgresql://pulse:pulse@postgres:5432/pulsestream}
+      AIRFLOW_CONN_MINIO_DEFAULT: ${AIRFLOW_CONN_MINIO_DEFAULT:-aws://pulsestream:pulsestream-secret@?host=minio&port=900}
+      AIRFLOW_CONN_TRINO_DEFAULT: ${AIRFLOW_CONN_TRINO_DEFAULT:-trino://pulse@trino:8080/iceberg}
+      PYTHONPATH: /opt/pulsestream
+    env_file:
+      - path: ../../.env
+        required: false
+    volumes:
+      - ../../airflow/dags:/opt/airflow/dags:ro
+      - ../../:/opt/pulsestream:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    entrypoint: /bin/bash
+    command: >
+      -c "airflow db migrate &&
+          airflow users create --username ${AIRFLOW_ADMIN_USER:-admin}
+                               --password ${AIRFLOW_ADMIN_PASSWORD:-pulsestream-airflow-dev}
+                               --firstname Pulse --lastname Admin
+                               --role Admin --email admin@pulsestream.local &&
+          echo 'airflow metadata migrated + admin user created'"
+
+  airflow-webserver:
+    <<: *airflow-build
+    profiles: [governance]
+    restart: unless-stopped
+    ports:
+      - "8086:8080"
+    command: airflow webserver
+    environment: *airflow-env
+    env_file:
+      - path: ../../.env
+        required: false
+    volumes:
+      - ../../airflow/dags:/opt/airflow/dags:ro
+      - ../../:/opt/pulsestream:ro
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8080/health || exit 1"]
+      interval: 20s
+      timeout: 10s
+      retries: 12
+      start_period: 60s
+
+  airflow-scheduler:
+    <<: *airflow-build
+    profiles: [governance]
+    restart: unless-stopped
+    command: airflow scheduler
+    environment: *airflow-env
+    env_file:
+      - path: ../../.env
+        required: false
+    volumes:
+      - ../../airflow/dags:/opt/airflow/dags:ro
+      - ../../:/opt/pulsestream:ro
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "airflow jobs check --job-type SchedulerJob --hostname $(hostname) || exit 1"]
+      interval: 30s
+      timeout: 20s
+      retries: 10
+      start_period: 90s
+
+  # ================================================================
+  # PROFILE: ml - MLflow
+  # ================================================================
+  mlflow:
+    restart: unless-stopped
+    build:
+      context: ./mlflow
+      dockerfile: Dockerfile.mlflow
+    image: pulsestream/mlflow:dev
+    profiles: [ml]
+    ports:
+      - "5001:5000"
+    command: >
+      mlflow server --host 0.0.0.0 --port 5000
+      --backend-store-uri sqlite:///mlflow/mlflow.db
+      --default-artifact-root /mlflow/artifacts
+    volumes:
+      - mlflow-data:/mlflow
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:5000/health', timeout=5)\" || exit 1"]
+      interval: 20s
+      timeout: 10s
+      retries: 10
+      start_period: 40s
+
+  # ================================================================
+  # PROFILE: observability
+  # ================================================================
+  prometheus:
+    restart: unless-stopped
+    image: prom/prometheus:v2.51.2
+    profiles: [observability]
+    ports:
+      - "9090:9090"
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=${PROMETHEUS_RETENTION:-15d}
+      - --web.enable-lifecycle
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    # prom/prometheus is a scratch-based image (no shell) - no CMD-SHELL healthcheck.
+
+  grafana:
+    restart: unless-stopped
+    image: grafana/grafana:10.4.2
+    profiles: [observability]
+    ports:
+      - "3001:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-pulsestream}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - grafana-data:/var/lib/grafana
+    depends_on:
+      prometheus:
+        condition: service_started
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:3000/api/health || exit 1"]
+      interval: 20s
+      timeout: 10s
+      retries: 12
+      start_period: 40s
+
+  kafka-exporter:
+    restart: unless-stopped
+    image: danielqsj/kafka-exporter:v1.7.0
+    profiles: [observability]
+    command: ["--kafka.server=kafka:9092"]
+    ports:
+      - "9308:9308"
+    depends_on:
+      kafka:
+        condition: service_healthy
+
+  node-exporter:
+    restart: unless-stopped
+    image: prom/node-exporter:v1.7.0
+    profiles: [observability]
+    ports:
+      - "9100:9100"
+    # prom/node-exporter is scratch-based (no shell) - no CMD-SHELL healthcheck.
+
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.98.0
+    profiles: [observability]
+    ports:
+      - "4317:4317"
+      - "4318:4318"
+    volumes:
+      - ./otel/otel-collector-config.yaml:/etc/otelcol-contrib/config.yaml:ro
+    command: ["--config", "/etc/otelcol-contrib/config.yaml"]
+    # collector-contrib is scratch-based (no shell) - no CMD-SHELL healthcheck.
+
+# ----------------------------------------------------------------
+volumes:
+  redis-data:
+  kafka-data:
+  registry-pg-data:
+  pg-data:
+  minio-data:
+  ch-data:
+  flink-checkpoints:
+  spark-checkpoints:
+  mlflow-data:
+  prometheus-data:
+  grafana-data:

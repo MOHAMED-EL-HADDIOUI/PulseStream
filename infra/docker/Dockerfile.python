@@ -1,0 +1,38 @@
+# ====================================================================
+# PulseStream shared Python base image.
+# Build context = repo root (see docker-compose.yml anchors).
+# One generic image for every Python service; compose picks the
+# command (api / feature-store / ingest / quality-service).
+# ====================================================================
+FROM python:3.11-slim
+
+# Non-interactive runs, reproducible pip.
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PYTHONPATH=/app
+
+# Minimal OS deps: curl for healthchecks/probes.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends curl \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+# Install dependencies first to maximise Docker layer caching.
+COPY requirements.txt .
+RUN pip install -r requirements.txt
+
+# Copy the platform packages needed by every service.
+# Keep this list in sync with the top-level Python packages of the repo.
+COPY shared/ ./shared/
+COPY api/ ./api/
+COPY quality/ ./quality/
+COPY models/ ./models/
+COPY producers/ ./producers/
+COPY scripts/ ./scripts/
+COPY contracts/ ./contracts/
+
+# Default no-op entrypoint; compose overrides `command` per service.
+CMD ["python", "-c", "print('pulsestream python image: set a service command')"]

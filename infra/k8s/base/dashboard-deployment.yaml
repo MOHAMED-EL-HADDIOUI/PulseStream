@@ -1,0 +1,75 @@
+# PulseStream dashboard -- React + TypeScript + Vite, served by nginx.
+# The image is a placeholder: build dashboard/ (npm run build) and package
+# dist/ into an nginx image as pulsestream/dashboard:<git-sha>.
+# VITE_API_URL / VITE_WS_URL must be baked at build time to match the ingress
+# hosts (https://api.pulsestream.local and wss://api.pulsestream.local).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: dashboard
+  namespace: pulsestream
+  labels:
+    app.kubernetes.io/name: dashboard
+    app.kubernetes.io/component: ui
+    app.kubernetes.io/part-of: pulsestream
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: dashboard
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: dashboard
+        app.kubernetes.io/component: ui
+        app.kubernetes.io/part-of: pulsestream
+    spec:
+      securityContext:
+        runAsNonRoot: true
+      containers:
+        - name: dashboard
+          image: pulsestream/dashboard:latest
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            seccompProfile:
+              type: RuntimeDefault
+          ports:
+            - name: http
+              containerPort: 3000
+          readinessProbe:
+            httpGet:
+              path: /
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /
+              port: http
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: dashboard
+  namespace: pulsestream
+  labels:
+    app.kubernetes.io/name: dashboard
+    app.kubernetes.io/part-of: pulsestream
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: dashboard
+  ports:
+    - name: http
+      port: 3000
+      targetPort: http

@@ -1,0 +1,21 @@
+# ====================================================================
+# PulseStream MLflow tracking server image (profile: ml).
+# Build context = infra/docker/mlflow (see docker-compose.yml).
+# boto3 + minio give MLflow S3-style artifact access against MinIO
+# (endpoint http://minio:9000, path-style addressing via MLFLOW_S3_*).
+# ====================================================================
+FROM ghcr.io/mlflow/mlflow:v2.12.2
+
+USER root
+
+RUN pip install --no-cache-dir boto3 minio
+
+# The upstream ghcr.io/mlflow/mlflow image ships with no non-root user and no
+# /mlflow dir, but docker-compose runs the server as `mlflow` and stores the
+# sqlite backend + artifacts under /mlflow (a named volume). Create both here
+# and pre-create/chown /mlflow so the server can write its DB + artifacts.
+RUN useradd -m -s /bin/bash mlflow \
+ && mkdir -p /mlflow \
+ && chown -R mlflow:mlflow /mlflow
+
+USER mlflow

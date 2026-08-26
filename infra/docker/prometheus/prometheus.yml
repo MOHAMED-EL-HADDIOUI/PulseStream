@@ -1,0 +1,69 @@
+# ====================================================================
+# PulseStream Prometheus configuration.
+# Mounted at /etc/prometheus/prometheus.yml (profile: observability).
+#
+# Naming contract (docs/DATA_CONTRACTS.md section 13):
+#   pulse_<subsystem>_<name>{topic|dataset|job}
+# Every Python service exposes Prometheus metrics on :91xx/metrics.
+# Targets from other profiles may be down until those profiles start -
+# Prometheus simply marks them unreachable and keeps scraping the rest.
+# ====================================================================
+
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  # --- Prometheus self-monitoring -----------------------------------
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
+
+  # --- Python platform services (app / quality profiles) ------------
+  - job_name: api
+    static_configs:
+      - targets: ["api:9102"]
+
+  - job_name: feature-store
+    static_configs:
+      - targets: ["feature-store:9104"]
+
+  - job_name: ingest
+    static_configs:
+      - targets: ["ingest:9105"]
+
+  - job_name: quality-service
+    static_configs:
+      - targets: ["quality-service:9103"]
+
+  - job_name: ml-scorer
+    static_configs:
+      - targets: ["feature-store:9106"]
+
+  - job_name: feature-store-api
+    static_configs:
+      - targets: ["feature-store:9108"]
+
+  - job_name: sink
+    static_configs:
+      - targets: ["api:9107"]
+
+  # --- Host-run producers (not a compose service) --------------------
+  # `make demo` runs producers on the host; they expose :9101/metrics.
+  - job_name: producers
+    static_configs:
+      - targets: ["host.docker.internal:9101"]
+
+  # --- Infrastructure exporters --------------------------------------
+  - job_name: kafka-exporter
+    static_configs:
+      - targets: ["kafka-exporter:9308"]
+
+  - job_name: node-exporter
+    static_configs:
+      - targets: ["node-exporter:9100"]
+
+  # --- Flink job/task metrics (flink-metrics-prometheus reporter) ---
+  - job_name: flink
+    static_configs:
+      - targets: ["jobmanager:9249", "taskmanager:9249"]

@@ -1,0 +1,174 @@
+# =============================================================================
+# NetworkPolicies for the pulsestream namespace.
+# One policy per rule group. Default-deny ingress first; then explicit allows.
+# Egress is intentionally left open (services need DNS + external registries);
+# tighten per-environment if required.
+# =============================================================================
+
+# -- 1. Default deny: no pod in the namespace accepts ingress traffic -------
+#    unless a later policy allows it.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+  namespace: pulsestream
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+---
+# -- 2. Internet -> API: the only north-south entry point (via ingress ctl).
+#    The nginx ingress controller lives in another namespace; allow from any
+#    namespace pod labelled app.kubernetes.io/name=ingress-nginx.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-ingress-to-api
+  namespace: pulsestream
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: api
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ingress-nginx
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: ingress-nginx
+      ports:
+        - protocol: TCP
+          port: 8002
+---
+# -- 3. Internet -> dashboard (also via ingress controller). ----------------
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-ingress-to-dashboard
+  namespace: pulsestream
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: dashboard
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ingress-nginx
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: ingress-nginx
+      ports:
+        - protocol: TCP
+          port: 3000
+---
+# -- 4. API -> data services: kafka, postgres, clickhouse, redis, trino. ----
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-api-to-backends
+  namespace: pulsestream
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app.kubernetes.io/name
+        operator: In
+        values: [kafka, postgres, clickhouse, redis, trino]
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: api
+      ports:
+        - protocol: TCP
+          port: 9092   # kafka client
+        - protocol: TCP
+          port: 5432   # postgres
+        - protocol: TCP
+          port: 8123   # clickhouse http
+        - protocol: TCP
+          port: 6379   # redis
+        - protocol: TCP
+          port: 8080   # trino
+---
+# -- 5. Flink -> kafka, postgres, minio (sources, catalog lookups, state). --
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-flink-to-data
+  namespace: pulsestream
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app.kubernetes.io/name
+        operator: In
+        values: [kafka, postgres, minio]
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: flink
+      ports:
+        - protocol: TCP
+          port: 9092   # kafka client
+        - protocol: TCP
+          port: 5432   # postgres (enrichment dim lookups)
+        - protocol: TCP
+          port: 9000   # minio S3 (checkpoints, iceberg)
+---
+# -- 6. Prometheus scrape: allow Prometheus pods (any namespace, e.g. the
+#    monitoring namespace) to reach /metrics on every pod in pulsestream.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-prometheus-scrape
+  namespace: pulsestream
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: prometheus
+---
+# -- 7. Grafana -> Prometheus (Prometheus may live in this namespace if
+#    deployed alongside; harmless if it does not).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-grafana-to-prometheus
+  namespace: pulsestream
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: prometheus
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: grafana
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: grafana
+      ports:
+        - protocol: TCP
+          port: 9090

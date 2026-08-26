@@ -1,0 +1,24 @@
+# ====================================================================
+# PulseStream Spark image (profile: streaming).
+# Build context = infra/docker/spark (see docker-compose.yml).
+# Adds Iceberg + Kafka streaming jars from Maven Central to the
+# distribution jars directory. Supply-chain: each jar's Maven Central .sha1
+# is fetched and verified so a tampered/truncated download fails the build.
+# ====================================================================
+FROM apache/spark:3.5.9-scala2.12-java17-python3-r-ubuntu
+
+USER root
+
+RUN set -eux; \
+    get_verified() { \
+        url="$1"; out="$2"; \
+        curl -fsSL -o "$out" "$url"; \
+        curl -fsSL "$url.sha1" | tr -d ' \r\n' > /tmp/expected.sha1; \
+        echo "$(cat /tmp/expected.sha1)  $out" | sha1sum -c - --status; \
+    }; \
+    get_verified https://repo1.maven.org/maven2/org/apache/iceberg/iceberg-spark-runtime-3.5_2.12/1.5.2/iceberg-spark-runtime-3.5_2.12-1.5.2.jar /opt/spark/jars/iceberg-spark-runtime-3.5_2.12-1.5.2.jar; \
+    get_verified https://repo1.maven.org/maven2/org/apache/spark/spark-sql-kafka-0-10_2.12/3.5.1/spark-sql-kafka-0-10_2.12-3.5.1.jar /opt/spark/jars/spark-sql-kafka-0-10_2.12-3.5.1.jar; \
+    get_verified https://repo1.maven.org/maven2/org/apache/kafka/kafka-clients/3.6.1/kafka-clients-3.6.1.jar /opt/spark/jars/kafka-clients-3.6.1.jar; \
+    get_verified https://repo1.maven.org/maven2/org/apache/commons/commons-pool2/2.12.0/commons-pool2-2.12.0.jar /opt/spark/jars/commons-pool2-2.12.0.jar
+
+USER spark

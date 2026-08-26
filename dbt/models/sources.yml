@@ -1,0 +1,33 @@
+version: 2
+
+sources:
+  # Silver layer: Iceberg tables written by the Spark/Flink batch compaction.
+  # Resolved through the Trino "iceberg" catalog.
+  - name: silver
+    database: iceberg
+    schema: silver
+    tables:
+      - name: enriched_events
+        description: >-
+          Deduplicated and device-enriched sensor events
+          (MERGE from bronze.raw_events by event_id).
+      - name: transactions
+        description: >-
+          Deduplicated e-commerce transactions
+          (MERGE from bronze.raw_transactions by transaction_id).
+      - name: logs
+        description: >-
+          Deduplicated service logs
+          (MERGE from bronze.raw_logs by log_id).
+
+  # Federated source: the operational Postgres mirror of anomaly alerts,
+  # exposed through the Trino "postgres" connector. Cross-catalog queries
+  # MUST use fully qualified catalog.schema.table names.
+  - name: public
+    database: postgres
+    schema: public
+    tables:
+      - name: anomaly_incidents
+        description: >-
+          Anomaly/incident mirror (ClickHouse alerts written by
+          flink-cep, ml-scorer and the Spark fraud lane).

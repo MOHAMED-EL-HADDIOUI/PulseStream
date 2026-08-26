@@ -1,0 +1,1043 @@
+**PulseStream — Real-Time Digital Operations & Anomaly Intelligence Platform**
+
+Build a production-style platform that ingests **millions of events from multiple sources**, processes them in real time, stores them in a **Lakehouse**, performs historical analytics and anomaly detection, and exposes the results through a real-time dashboard and APIs.
+
+The interesting part is that the system is simultaneously a:
+
+**Data Engineering Platform + Streaming Platform + Lakehouse + Data Quality Platform + Observability Platform + ML/AI layer**
+
+### The business scenario
+
+Imagine a large company operating thousands of:
+
+* IoT sensors
+* mobile applications
+* web platforms
+* transactions
+* logistics operations
+* machines/devices
+* customer interactions
+
+Your platform continuously receives events such as:
+
+```text
+device.temperature
+device.location
+transaction.created
+transaction.failed
+user.login
+order.created
+shipment.updated
+payment.completed
+api.request
+system.error
+```
+
+The platform answers questions like:
+
+> “What is happening right now?”
+
+> “Which regions/devices/services are experiencing anomalies?”
+
+> “What happened over the last 6 months?”
+
+> “Can we detect failures before they happen?”
+
+> “Where did this metric originate?”
+
+> “Can I reproduce the state of the data from yesterday?”
+
+That gives you a much more impressive portfolio project than a conventional ETL pipeline.
+
+---
+
+# Architecture
+
+I would build something approximately like this:
+
+```text
+                    DATA SOURCES
+                         │
+         ┌───────────────┼─────────────────┐
+         │               │                 │
+       REST            IoT              Batch Files
+       APIs           Sensors           CSV/JSON
+         │               │                 │
+         └───────────────┼─────────────────┘
+                         ▼
+                  ┌─────────────┐
+                  │ Apache Kafka │
+                  │  Event Bus   │
+                  └──────┬──────┘
+                         │
+           ┌─────────────┼──────────────┐
+           │             │              │
+           ▼             ▼              ▼
+       Kafka Streams    Flink       Spark Streaming
+           │             │              │
+           └─────────────┼──────────────┘
+                         ▼
+                 STREAM PROCESSING
+                         │
+       ┌─────────────────┼────────────────┐
+       │                 │                │
+       ▼                 ▼                ▼
+   Validation        Enrichment       Aggregation
+   Deduplication     Joins             Windows
+   Schema            CEP               Anomaly
+                         │
+                         ▼
+                 ┌────────────────┐
+                 │ Apache Iceberg │
+                 │   Lakehouse    │
+                 └───────┬────────┘
+                         │
+               ┌─────────┼───────────┐
+               │         │           │
+               ▼         ▼           ▼
+             Trino     Spark       dbt
+               │         │           │
+               └─────────┼───────────┘
+                         ▼
+                   GOLD DATASETS
+                         │
+            ┌────────────┼────────────┐
+            ▼            ▼            ▼
+        PostgreSQL    ClickHouse    Feature Store
+            │            │
+            └───────┬────┘
+                    ▼
+             REAL-TIME API
+                    │
+                    ▼
+            React Dashboard
+```
+
+Kafka is particularly appropriate because it is designed for durable event streams and distributed event processing. ([Apache Kafka][1])
+
+For the streaming layer, you can deliberately use **both Flink and Spark Structured Streaming** to demonstrate that you understand different processing paradigms rather than simply putting “Kafka + Spark” on your CV. Flink provides stateful stream processing with checkpointing/savepoints and exactly-once/at-least-once semantics; Spark Structured Streaming supports event-time windows, joins, checkpointing and fault-tolerant streaming. ([Apache Nightlies][2])
+
+---
+
+# What makes this project genuinely impressive
+
+The key is to avoid building only the happy path.
+
+Implement the things that appear in **real enterprise data platforms**.
+
+### 1. Streaming ingestion
+
+Create producers that simulate realistic traffic.
+
+For example:
+
+```text
+1,000 events/sec
+10,000 events/sec
+100,000 events/sec
+```
+
+Generate:
+
+```json
+{
+  "event_id": "evt_981723",
+  "event_type": "sensor_reading",
+  "device_id": "device_182",
+  "timestamp": "2026-08-17T02:31:10Z",
+  "temperature": 82.7,
+  "location": "CASA-04"
+}
+```
+
+Kafka topics:
+
+```text
+raw.events
+raw.transactions
+raw.devices
+raw.logs
+
+validated.events
+enriched.events
+
+metrics.realtime
+alerts.anomalies
+dead-letter.events
+```
+
+This lets you demonstrate:
+
+**Kafka, partitions, replication, consumer groups, offsets, retention, replay, backpressure.**
+
+---
+
+# 2. Schema Registry + Data Contracts
+
+This is a very good CV differentiator.
+
+Use:
+
+**Apicurio Registry or Confluent Schema Registry**
+
+and define Avro/Protobuf schemas.
+
+Example:
+
+```text
+Event v1
+   │
+   ├── device_id
+   ├── timestamp
+   └── temperature
+
+Event v2
+   │
+   ├── device_id
+   ├── timestamp
+   ├── temperature
+   ├── humidity
+   └── firmware_version
+```
+
+Then demonstrate:
+
+* schema evolution
+* compatibility checks
+* invalid events
+* malformed payloads
+* dead-letter queue
+
+That makes your project much closer to enterprise-grade data engineering.
+
+---
+
+# 3. Real-time processing with Flink
+
+Flink can handle:
+
+### Windowing
+
+```text
+5 sec
+30 sec
+5 min
+1 hour
+```
+
+Example:
+
+```text
+average temperature per device / 5 minutes
+```
+
+### Stateful processing
+
+Maintain state per:
+
+```text
+device
+customer
+transaction
+location
+service
+```
+
+### Event-time processing
+
+This is important.
+
+Don't simply process based on arrival time.
+
+Implement:
+
+```text
+event_time
+processing_time
+watermark
+late_events
+```
+
+Then deliberately inject events arriving several minutes late and correctly handle them.
+
+---
+
+# 4. Complex Event Processing
+
+This is where the project becomes much more creative.
+
+Detect patterns like:
+
+```text
+Login failure
+      ↓
+another login failure
+      ↓
+password reset
+      ↓
+login from new country
+      ↓
+large transaction
+```
+
+Generate:
+
+```text
+SECURITY_ANOMALY
+```
+
+Or:
+
+```text
+temperature rising
+       ↓
+vibration rising
+       ↓
+pressure rising
+       ↓
+machine shutdown
+```
+
+Generate:
+
+```text
+PREDICTED_EQUIPMENT_FAILURE
+```
+
+Now you're demonstrating:
+
+**stream processing + event correlation + stateful computation + real-time detection.**
+
+---
+
+# 5. Lakehouse with Apache Iceberg
+
+Use:
+
+```text
+MinIO / S3
+      +
+Apache Iceberg
+```
+
+with:
+
+```text
+Bronze
+   ↓
+Silver
+   ↓
+Gold
+```
+
+For example:
+
+```text
+bronze.raw_events
+silver.cleaned_events
+silver.enriched_events
+gold.device_metrics
+gold.customer_metrics
+gold.anomaly_events
+gold.hourly_operations
+```
+
+Iceberg is particularly valuable for a portfolio because it provides capabilities such as **schema evolution, hidden partitioning, time travel and snapshot-based table management**, while integrating with engines such as Spark, Flink and Trino. ([Apache Iceberg][3])
+
+Then demonstrate:
+
+```sql
+SELECT *
+FROM gold.device_metrics
+FOR VERSION AS OF 128;
+```
+
+or an equivalent snapshot/time-travel workflow.
+
+That is significantly more interesting than storing everything directly in PostgreSQL.
+
+---
+
+# 6. Trino query engine
+
+Put Trino on top of your lakehouse.
+
+Architecture:
+
+```text
+              Trino
+                │
+       ┌────────┼────────┐
+       │        │        │
+    Iceberg   PostgreSQL ClickHouse
+```
+
+Then demonstrate **federated analytics**.
+
+For example:
+
+```sql
+SELECT
+    d.device_id,
+    d.region,
+    AVG(m.temperature),
+    COUNT(a.anomaly_id)
+FROM lakehouse.device_metrics m
+JOIN postgres.devices d
+    ON m.device_id = d.device_id
+LEFT JOIN clickhouse.anomalies a
+    ON m.device_id = a.device_id
+GROUP BY d.device_id, d.region;
+```
+
+Now you're demonstrating:
+
+**distributed SQL + lakehouse + federation + analytical databases.**
+
+---
+
+# 7. ClickHouse for real-time analytics
+
+This would make the project even stronger.
+
+Use:
+
+```text
+Iceberg → historical analytics
+
+ClickHouse → low-latency operational analytics
+```
+
+For example:
+
+```text
+Kafka
+  ↓
+Flink
+  ↓
+ClickHouse
+  ↓
+Realtime dashboard
+```
+
+Then benchmark:
+
+```text
+10 million events
+100 million events
+1 billion simulated events
+```
+
+Measure:
+
+```text
+ingestion throughput
+query latency
+CPU
+memory
+storage
+Kafka lag
+processing latency
+```
+
+Now your GitHub repository contains **engineering evidence**, not just code.
+
+---
+
+# 8. Data Quality Engineering
+
+Add **Great Expectations / Soda / dbt tests**.
+
+Examples:
+
+```text
+event_id NOT NULL
+timestamp NOT NULL
+
+temperature BETWEEN -50 AND 150
+
+device_id EXISTS
+
+event_type IN (...)
+
+duplicate_rate < 0.1%
+
+null_rate < 1%
+```
+
+Create a Data Quality service:
+
+```text
+               DATA
+                 │
+                 ▼
+          Quality Checks
+          /     |      \
+       valid  warning   invalid
+        │                  │
+        ▼                  ▼
+   Lakehouse             DLQ
+```
+
+Then expose:
+
+```text
+Data Quality Score: 97.8%
+```
+
+per dataset.
+
+---
+
+# 9. Data lineage
+
+This is another excellent CV feature.
+
+Track:
+
+```text
+Kafka topic
+    ↓
+Flink job
+    ↓
+Iceberg table
+    ↓
+dbt model
+    ↓
+Trino query
+    ↓
+Dashboard
+```
+
+A user should be able to ask:
+
+> “Where did this KPI come from?”
+
+and see:
+
+```text
+revenue_today
+      ↓
+gold.daily_revenue
+      ↓
+silver.transactions
+      ↓
+bronze.transaction_events
+      ↓
+Kafka topic
+      ↓
+payment-service
+```
+
+OpenMetadata/DataHub would be good candidates here.
+
+---
+
+# 10. Data observability
+
+Build an observability layer around the platform.
+
+Track:
+
+```text
+Kafka consumer lag
+pipeline latency
+records/sec
+failed records
+DLQ size
+schema violations
+data freshness
+data volume
+null percentage
+duplicate percentage
+job failures
+CPU/memory
+```
+
+Use:
+
+```text
+Prometheus
+Grafana
+OpenTelemetry
+```
+
+Example dashboard:
+
+```text
+┌─────────────────────────────────────┐
+│ REAL-TIME DATA PLATFORM             │
+├─────────────────────────────────────┤
+│ Events/sec        87,421            │
+│ Processing Lag    1.3 sec           │
+│ Data Quality      98.2%             │
+│ Failed Events     0.04%             │
+│ Kafka Lag         12,430            │
+│ Active Pipelines  17                │
+└─────────────────────────────────────┘
+```
+
+---
+
+# 11. ML anomaly detection
+
+This is where your Data Engineering + AI background becomes useful.
+
+Create a feature pipeline:
+
+```text
+Kafka
+ ↓
+Flink
+ ↓
+Feature computation
+ ↓
+Feature Store
+ ↓
+ML model
+ ↓
+Prediction
+ ↓
+Kafka alert
+```
+
+Models could detect:
+
+```text
+unusual traffic
+fraudulent transactions
+equipment failures
+API latency anomalies
+abnormal user behavior
+```
+
+Start with simple methods:
+
+```text
+Isolation Forest
+Z-score
+EWMA
+seasonality baseline
+```
+
+Then optionally add:
+
+```text
+XGBoost
+LightGBM
+LSTM
+online inference
+```
+
+The important thing is not the fanciest model.
+
+The important thing is:
+
+**real-time data → feature computation → prediction → event → action.**
+
+---
+
+# 12. AI layer
+
+You can add an LLM interface on top of the platform.
+
+Example:
+
+> “Why did the Casablanca region experience an abnormal failure rate at 14:30?”
+
+The AI agent queries:
+
+```text
+Trino
+ClickHouse
+metadata
+data quality results
+pipeline logs
+anomaly events
+```
+
+and produces:
+
+```text
+Root cause candidates:
+
+1. API latency increased 340%
+2. Device failures increased 21%
+3. Kafka consumer lag peaked at 18k
+4. Firmware version 4.7 caused 68% of affected devices
+```
+
+This would leverage your existing AI/RAG experience while keeping **data engineering as the core project**.
+
+---
+
+# 13. Orchestration
+
+Use:
+
+**Apache Airflow** or **Dagster**
+
+for batch workflows:
+
+```text
+daily_ingestion
+weekly_compaction
+data_quality
+feature_generation
+ML_training
+Iceberg_maintenance
+report_generation
+```
+
+And distinguish:
+
+```text
+Airflow
+     ↓
+batch / scheduled workflows
+
+Kafka + Flink
+     ↓
+real-time workflows
+```
+
+That distinction is something you can explicitly discuss during interviews.
+
+---
+
+# 14. Infrastructure
+
+Containerize everything:
+
+```text
+Docker
+Docker Compose
+Kubernetes
+Helm
+Terraform
+```
+
+A realistic deployment could contain:
+
+```text
+Kafka cluster
+Schema Registry
+Flink cluster
+Spark cluster
+Trino
+MinIO
+Iceberg
+PostgreSQL
+ClickHouse
+Airflow
+Prometheus
+Grafana
+OpenMetadata
+```
+
+You obviously don't need to run a gigantic cluster locally at all times. Design the architecture so that the repository can run a **local reduced topology**, while Kubernetes provides the production deployment.
+
+---
+
+# 15. CI/CD + DataOps
+
+GitHub Actions:
+
+```text
+lint
+unit tests
+integration tests
+data-quality tests
+security scanning
+Docker build
+image scanning
+deployment
+```
+
+Add:
+
+```text
+pytest
+Testcontainers
+Ruff
+mypy
+Gitleaks
+Trivy
+Bandit
+```
+
+For streaming, create integration tests such as:
+
+```text
+Kafka event
+   ↓
+Flink
+   ↓
+Iceberg
+   ↓
+Query
+   ↓
+Expected result
+```
+
+That gives you a very strong interview talking point.
+
+---
+
+# 16. Chaos engineering
+
+This is something I would **definitely** put into your project.
+
+Simulate:
+
+```text
+Kafka broker failure
+Flink task failure
+network delay
+duplicate events
+out-of-order events
+schema incompatibility
+consumer crash
+database unavailable
+```
+
+Then demonstrate:
+
+```text
+failure
+   ↓
+checkpoint / replay
+   ↓
+recovery
+   ↓
+no data loss
+```
+
+This transforms the project from:
+
+> “I built a Kafka pipeline.”
+
+into:
+
+> “I engineered a fault-tolerant distributed streaming platform.”
+
+That is a completely different level.
+
+---
+
+# The technology stack I would use
+
+### Core Data Engineering
+
+```text
+Python
+SQL
+PySpark
+Apache Kafka
+Apache Flink
+Apache Spark
+Apache Airflow
+dbt
+```
+
+### Big Data / Lakehouse
+
+```text
+MinIO / S3
+Apache Iceberg
+Parquet
+Hive Metastore / Nessie
+Trino
+```
+
+### Real-Time Analytics
+
+```text
+ClickHouse
+Kafka
+Flink
+Redis
+```
+
+### Data Quality / Governance
+
+```text
+Great Expectations / Soda
+OpenMetadata
+DataHub
+dbt tests
+```
+
+### ML
+
+```text
+scikit-learn
+XGBoost
+MLflow
+Feast
+```
+
+### Infrastructure
+
+```text
+Docker
+Kubernetes
+Helm
+Terraform
+AWS
+```
+
+### Observability
+
+```text
+Prometheus
+Grafana
+OpenTelemetry
+```
+
+### Backend
+
+```text
+FastAPI
+Kafka consumers
+WebSockets
+```
+
+### Frontend
+
+```text
+React
+TypeScript
+Tailwind
+```
+
+### Security
+
+```text
+OAuth2/JWT
+RBAC
+secrets management
+TLS
+network policies
+```
+
+---
+
+# The architecture I'd put on your CV
+
+You don't need to list 40 technologies.
+
+A strong CV entry could look like:
+
+**PulseStream — Real-Time Lakehouse & Data Intelligence Platform**
+
+> Designed and implemented a distributed real-time data platform processing high-volume event streams using **Apache Kafka, Flink and Spark**, with **Apache Iceberg/Parquet-based Lakehouse architecture**, **Trino/ClickHouse analytics**, Airflow/dbt orchestration, automated data-quality validation, lineage, observability and ML-based anomaly detection. Implemented event-time processing, windowed aggregations, schema evolution, deduplication, late-event handling, replay, checkpointing and fault-tolerant recovery. Deployed containerized workloads with **Docker/Kubernetes/Terraform** and exposed real-time analytics through FastAPI/WebSockets and a React dashboard.
+
+That's a **very strong Data Engineer project** because it gives you talking points across almost the entire modern data stack.
+
+---
+
+# Even better: make it measurable
+
+Don't write:
+
+> “Processed large amounts of data.”
+
+Generate and publish actual benchmarks:
+
+```text
+Peak throughput:       82,000 events/sec
+Dataset size:          500 GB
+Simulated events:      250M
+Average latency:       1.8 sec
+95th percentile:       3.4 sec
+Data quality score:    98.7%
+Duplicate rate:        0.02%
+Recovery time:         42 sec
+```
+
+Then compare architectures:
+
+```text
+Kafka + Flink
+vs
+Kafka + Spark Structured Streaming
+```
+
+Spark's current documentation explicitly positions Structured Streaming as the modern streaming engine rather than the older DStream-based Spark Streaming API. ([Apache Spark][4])
+
+And you can show why you selected Iceberg: it is designed for huge analytic datasets and supports schema evolution, partition evolution, snapshots and time travel. ([Apache Iceberg][3])
+
+---
+
+# One more idea that could make it exceptional
+
+Call the project:
+
+## **DataPulse — Autonomous Real-Time Data Platform**
+
+The unique feature is an **“autonomous data reliability loop”**:
+
+```text
+                    ┌───────────────┐
+                    │ Data Sources  │
+                    └───────┬───────┘
+                            ↓
+                         Kafka
+                            ↓
+                         Flink
+                            ↓
+                       Lakehouse
+                            ↓
+                 ┌──────────┴──────────┐
+                 │                     │
+            Data Quality          Anomaly Detection
+                 │                     │
+                 └──────────┬──────────┘
+                            ↓
+                     Incident Engine
+                            ↓
+                    Root Cause Agent
+                            ↓
+                  ┌─────────┴─────────┐
+                  ↓                   ↓
+              Alerting            Auto-remediation
+```
+
+For example:
+
+```text
+Data freshness ↓
+        ↓
+Kafka lag ↑
+        ↓
+Consumer throughput ↓
+        ↓
+Identify affected pipeline
+        ↓
+Restart / scale consumer
+        ↓
+Reprocess failed partition
+        ↓
+Validate recovery
+        ↓
+Close incident
+```
+
+Now your project isn't merely a **data pipeline**.
+
+It becomes a miniature **autonomous Data Platform / DataOps system**.
+
+That would give you a CV portfolio covering:
+
+**Data Engineering + Big Data + Distributed Systems + Streaming + Lakehouse + Data Quality + Data Governance + Data Observability + Cloud + Kubernetes + ML + AI.**
+
+And it fits particularly well with your existing AI/RAG experience without making the project look like an AI project pretending to be Data Engineering.
+
+### My recommended stack
+
+I would settle on:
+
+**Kafka → Flink → Iceberg/MinIO → Trino + ClickHouse → dbt → Airflow → Great Expectations → OpenMetadata → MLflow/Feast → FastAPI → React → Prometheus/Grafana → Docker/Kubernetes/Terraform/AWS**
+
+That stack is modern enough to make the project technically interesting, while each technology has a clear architectural role rather than being added just to inflate the CV. Kafka provides the event backbone, Flink the stateful streaming layer, Spark can handle large-scale batch/secondary streaming workloads, and Iceberg gives you a governed lakehouse table layer. ([Apache Kafka][1])

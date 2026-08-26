@@ -1,0 +1,133 @@
+# =============================================================================
+# PulseStream Helm values -- app tier + Flink.
+# Data services (Kafka, Postgres, MinIO, ClickHouse, Redis, Trino) are NOT in
+# this chart: they come from infra/k8s/base manifests or managed services.
+# Defaults below match the docker-compose port/config contract
+# (docs/DATA_CONTRACTS.md sections 11/12).
+# =============================================================================
+
+global:
+  # Common image pull secret name for all pods (optional; empty = none).
+  imagePullSecrets: []
+
+nameOverride: ""
+fullnameOverride: ""
+
+# -- Non-secret environment for all app pods (see DATA_CONTRACTS section 12).
+# These become a ConfigMap; anything secret goes in `existingSecret`.
+env:
+  KAFKA_BOOTSTRAP_SERVERS: "kafka:9092"
+  SCHEMA_REGISTRY_URL: "http://schema-registry:8080"
+  MINIO_ENDPOINT: "http://minio:9000"
+  ICEBERG_WAREHOUSE: "s3://pulse-stream/warehouse"
+  TRINO_URL: "http://trino:8080"
+  TRINO_USER: "pulse"
+  POSTGRES_HOST: "postgres"
+  POSTGRES_PORT: "5432"
+  POSTGRES_DB: "pulsestream"
+  CLICKHOUSE_HOST: "clickhouse"
+  CLICKHOUSE_PORT: "8123"
+  CLICKHOUSE_DB: "pulsestream"
+  REDIS_URL: "redis://redis:6379/0"
+  MLFLOW_TRACKING_URI: "http://mlflow:5000"
+  AWS_REGION: "us-east-1"
+
+# -- Secret with POSTGRES_URL / POSTGRES_PASSWORD / AWS_* / API_JWT_SECRET.
+# Must already exist (see infra/k8s/base/secrets.example.yaml for the shape).
+existingSecret: pulsestream-secrets
+
+api:
+  enabled: true
+  image:
+    repository: pulsestream/api
+    # Pinned to the compose-built dev tag; 'latest' is never shipped.
+    tag: dev
+    pullPolicy: IfNotPresent
+  replicaCount: 2
+  service:
+    type: ClusterIP
+    port: 8002
+  autoscaling:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 6
+    targetCPUUtilizationPercentage: 70
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi
+
+dashboard:
+  enabled: true
+  image:
+    repository: pulsestream/dashboard
+    # Pinned to the compose-built dev tag; 'latest' is never shipped.
+    tag: dev
+    pullPolicy: IfNotPresent
+  replicaCount: 2
+  service:
+    type: ClusterIP
+    port: 3000
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 200m
+      memory: 128Mi
+
+flink:
+  enabled: true
+  image:
+    repository: flink
+    tag: 1.18.1-scala_2.12-java11
+    pullPolicy: IfNotPresent
+  jobmanager:
+    replicaCount: 1
+    service:
+      type: ClusterIP
+      uiPort: 8081
+    resources:
+      requests:
+        cpu: 500m
+        memory: 1536Mi
+      limits:
+        cpu: "2"
+        memory: 2Gi
+  taskmanager:
+    replicaCount: 2
+    resources:
+      requests:
+        cpu: "1"
+        memory: 2Gi
+      limits:
+        cpu: "2"
+        memory: 2560Mi
+  # Rendered into FLINK_PROPERTIES (shared configmap).
+  config:
+    taskSlots: 4
+    parallelismDefault: 2
+    checkpointDir: "s3://pulse-stream/flink-checkpoints"
+    savepointDir: "s3://pulse-stream/flink-savepoints"
+    checkpointInterval: "10s"
+    s3Endpoint: "http://minio:9000"
+    jobmanagerMemory: "1600m"
+    taskmanagerMemory: "2048m"
+
+# -- Ingress for api + dashboard (nginx class).
+ingress:
+  enabled: false
+  className: nginx
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+  api:
+    host: api.pulsestream.local
+  dashboard:
+    host: app.pulsestream.local
+  tls:
+    enabled: true
+    secretName: pulsestream-tls

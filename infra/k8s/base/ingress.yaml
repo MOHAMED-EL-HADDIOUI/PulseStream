@@ -1,0 +1,45 @@
+# Ingress (nginx class) -- TLS termination for API and dashboard.
+# Create the TLS secret first (cert-manager or manually):
+#   kubectl create secret tls pulsestream-tls -n pulsestream \
+#     --cert=tls.crt --key=tls.key
+# Hosts are *.pulsestream.local placeholders; replace with real DNS and
+# update the dashboard's VITE_API_URL / VITE_WS_URL build args accordingly.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: pulsestream
+  namespace: pulsestream
+  labels:
+    app.kubernetes.io/part-of: pulsestream
+  annotations:
+    # Long-lived WebSocket connections (API /v1/ws/stream)
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts:
+        - api.pulsestream.local
+        - app.pulsestream.local
+      secretName: pulsestream-tls
+  rules:
+    - host: api.pulsestream.local
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: api
+                port:
+                  number: 8002
+    - host: app.pulsestream.local
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: dashboard
+                port:
+                  number: 3000

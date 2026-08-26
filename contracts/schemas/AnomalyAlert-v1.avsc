@@ -1,0 +1,18 @@
+{
+  "type": "record",
+  "name": "AnomalyAlert",
+  "namespace": "io.pulsestream.alerts",
+  "doc": "Alert emitted by CEP rules or ML scoring.",
+  "fields": [
+    { "name": "alert_id",     "type": "string", "doc": "alr_<ulid>" },
+    { "name": "anomaly_type", "type": "string", "doc": "SECURITY_ANOMALY | PREDICTED_EQUIPMENT_FAILURE | SENSOR_SPIKE | ML_ANOMALY | FRAUD_SUSPECT" },
+    { "name": "severity",     "type": "string", "doc": "low | medium | high | critical" },
+    { "name": "entity_type",  "type": "string", "doc": "device | customer | service | region" },
+    { "name": "entity_id",    "type": "string" },
+    { "name": "region",       "type": ["null", "string"], "default": null },
+    { "name": "score",        "type": ["null", "double"], "default": null, "doc": "ML anomaly score 0..1 when applicable" },
+    { "name": "details",      "type": "string", "doc": "JSON string: matched pattern steps, feature values, thresholds" },
+    { "name": "event_time",   "type": "long", "logicalType": "timestamp-millis", "doc": "time of the triggering event" },
+    { "name": "detected_at",  "type": "long", "logicalType": "timestamp-millis" }
+  ]
+}

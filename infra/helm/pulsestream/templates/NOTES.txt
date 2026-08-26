@@ -1,0 +1,29 @@
+PulseStream {{ .Chart.AppVersion }} deployed as release "{{ .Release.Name }}"
+in namespace "{{ .Release.Namespace }}".
+
+What this chart deployed:
+  - API (FastAPI) + Service + HPA
+  - Dashboard + Service
+  - Flink jobmanager + taskmanager StatefulSet (checkpoints ->
+    {{ .Values.flink.config.checkpointDir }})
+{{- if .Values.ingress.enabled }}
+  - Ingress: https://{{ .Values.ingress.api.host }} and
+    https://{{ .Values.ingress.dashboard.host }}
+{{- end }}
+
+What this chart did NOT deploy (by design):
+  Kafka, Schema Registry, Postgres, MinIO, ClickHouse, Redis, Trino,
+  Airflow, MLflow. These data/platform services come from the manifests in
+  infra/k8s/base (kubectl apply -k infra/k8s/base) or from managed cloud
+  services (MSK, RDS, ... -- see infra/terraform/aws). Make sure
+  `existingSecret` ({{ .Values.existingSecret }}) exists in this namespace
+  and that the `env` values point at those services.
+
+Next steps:
+  1. Verify pods:      kubectl get pods -n {{ .Release.Namespace }}
+  2. Bootstrap topics/schemas/registry/iceberg per docs/RUNBOOK.md
+  3. Submit Flink jobs: python scripts/submit_flink_jobs.py
+     (point FLINK REST at the jobmanager service port 8081)
+  4. API health check: kubectl port-forward -n {{ .Release.Namespace }} \
+       svc/{{ include "pulsestream.fullname" . }}-api 8002:8002
+     then: curl http://localhost:8002/health

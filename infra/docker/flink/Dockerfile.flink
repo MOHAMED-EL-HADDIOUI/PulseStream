@@ -1,0 +1,69 @@
+# ====================================================================
+# PulseStream Flink session cluster image (profile: streaming).
+# Build context = infra/docker/flink (see docker-compose.yml).
+# Connectors downloaded from Maven Central at build time and placed on
+# the classpath; the S3 filesystem plugin goes into plugins/s3/.
+# ====================================================================
+FROM flink:1.18.1-scala_2.12-java11
+
+USER root
+
+# --- Checkpoint directory -----------------------------------------
+# Pre-created + owned by flink so the flink-checkpoints named volume
+# initializes with write permission for the flink user; otherwise the
+# volume is root-owned and checkpoint storage creation fails with
+# "Failed to create directory for shared state".
+RUN mkdir -p /opt/flink/checkpoints && chown -R flink:flink /opt/flink/checkpoints
+
+# --- Connector / format / catalog jars -> /opt/flink/lib/ -----------
+# NOTE: flink-connector-kafka declares kafka-clients as *provided* — the Kafka
+# client jar must be added to the cluster classpath explicitly (Flink docs),
+# otherwise KafkaSource.builder() fails with NoClassDefFoundError at runtime.
+# NOTE: flink-shaded-hadoop-2-uber is required by Iceberg's FlinkCatalogFactory
+# (it builds a Hadoop Configuration even for the JDBC catalog + S3FileIO);
+# without it CREATE CATALOG fails with NoClassDefFoundError hadoop Configuration.
+# NOTE: iceberg-flink-runtime bundles iceberg-aws (S3FileIO) but NOT the AWS
+# SDK v2; iceberg-aws-bundle provides the shaded SDK, otherwise S3FileIO init
+# fails with NoClassDefFoundError software/amazon/awssdk/.../S3Exception.
+# Supply-chain: every jar's Maven Central .sha1 is fetched and verified so a
+# tampered/truncated download fails the build instead of shipping.
+RUN set -eux; \
+    get_verified() { \
+        url="$1"; out="$2"; \
+        curl -fsSL -o "$out" "$url"; \
+        curl -fsSL "$url.sha1" | tr -d ' \r\n' > /tmp/expected.sha1; \
+        echo "$(cat /tmp/expected.sha1)  $out" | sha1sum -c - --status; \
+    }; \
+    get_verified https://repo1.maven.org/maven2/org/apache/flink/flink-connector-kafka/3.1.0-1.18/flink-connector-kafka-3.1.0-1.18.jar /opt/flink/lib/flink-connector-kafka-3.1.0-1.18.jar; \
+    get_verified https://repo1.maven.org/maven2/org/apache/kafka/kafka-clients/3.6.1/kafka-clients-3.6.1.jar /opt/flink/lib/kafka-clients-3.6.1.jar; \
+    get_verified https://repo1.maven.org/maven2/org/apache/flink/flink-sql-avro-confluent-registry/1.18.1/flink-sql-avro-confluent-registry-1.18.1.jar /opt/flink/lib/flink-sql-avro-confluent-registry-1.18.1.jar; \
+    get_verified https://repo1.maven.org/maven2/org/apache/iceberg/iceberg-flink-runtime-1.18/1.5.2/iceberg-flink-runtime-1.18-1.5.2.jar /opt/flink/lib/iceberg-flink-runtime-1.18-1.5.2.jar; \
+    get_verified https://repo1.maven.org/maven2/org/apache/iceberg/iceberg-aws-bundle/1.5.2/iceberg-aws-bundle-1.5.2.jar /opt/flink/lib/iceberg-aws-bundle-1.5.2.jar; \
+    get_verified https://repo1.maven.org/maven2/org/postgresql/postgresql/42.7.3/postgresql-42.7.3.jar /opt/flink/lib/postgresql-42.7.3.jar; \
+    get_verified https://repo1.maven.org/maven2/org/apache/flink/flink-shaded-hadoop-2-uber/2.8.3-10.0/flink-shaded-hadoop-2-uber-2.8.3-10.0.jar /opt/flink/lib/flink-shaded-hadoop-2-uber-2.8.3-10.0.jar
+
+# --- S3 filesystem plugin (MinIO-backed checkpoints/savepoints) -----
+RUN set -eux; \
+    mkdir -p /opt/flink/plugins/s3; \
+    url="https://repo1.maven.org/maven2/org/apache/flink/flink-s3-fs-hadoop/1.18.1/flink-s3-fs-hadoop-1.18.1.jar"; \
+    out="/opt/flink/plugins/s3/flink-s3-fs-hadoop-1.18.1.jar"; \
+    curl -fsSL -o "$out" "$url"; \
+    curl -fsSL "$url.sha1" | tr -d ' \r\n' > /tmp/expected.sha1; \
+    echo "$(cat /tmp/expected.sha1)  $out" | sha1sum -c - --status
+
+# --- Prometheus metrics plugin (scraped on :9249 by prometheus.yml) --
+# The reporter jar ships in the image under opt/ but must be activated by
+# moving it into plugins/prom/.
+RUN set -eux; \
+    mkdir -p /opt/flink/plugins/prom; \
+    if [ -f /opt/flink/opt/flink-metrics-prometheus-1.18.1.jar ]; then \
+        cp /opt/flink/opt/flink-metrics-prometheus-1.18.1.jar /opt/flink/plugins/prom/; \
+    else \
+        url="https://repo1.maven.org/maven2/org/apache/flink/flink-metrics-prometheus/1.18.1/flink-metrics-prometheus-1.18.1.jar"; \
+        out="/opt/flink/plugins/prom/flink-metrics-prometheus-1.18.1.jar"; \
+        curl -fsSL -o "$out" "$url"; \
+        curl -fsSL "$url.sha1" | tr -d ' \r\n' > /tmp/expected.sha1; \
+        echo "$(cat /tmp/expected.sha1)  $out" | sha1sum -c - --status; \
+    fi
+
+USER flink

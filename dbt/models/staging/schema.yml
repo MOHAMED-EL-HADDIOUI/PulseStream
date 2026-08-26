@@ -1,0 +1,46 @@
+version: 2
+
+models:
+  - name: stg_enriched_events
+    description: >-
+      Cleansed view over iceberg.silver.enriched_events: null-safe casts and
+      a dedup guard keeping the newest ingested row per event_id.
+    columns:
+      - name: event_id
+        description: Event identifier (evt_ prefix ULID).
+        data_tests:
+          - not_null
+          - unique
+      - name: device_id
+        description: Device identifier.
+        data_tests:
+          - not_null
+      - name: region
+        description: Device region; UNKNOWN fallback.
+        data_tests:
+          - not_null
+
+  - name: stg_transactions
+    description: >-
+      Cleansed view over iceberg.silver.transactions: null-safe casts and a
+      dedup guard keeping the newest row per transaction_id.
+    columns:
+      - name: transaction_id
+        description: Transaction identifier (txn_ prefix ULID).
+        data_tests:
+          - not_null
+          - unique
+      - name: customer_id
+        description: Customer identifier (cust_ prefix).
+        data_tests:
+          - not_null
+      - name: amount
+        description: Order amount in the transaction currency.
+        data_tests:
+          - not_null
+      - name: status
+        description: Transaction lifecycle status.
+        data_tests:
+          - not_null
+          - accepted_values:
+              values: ['created', 'completed', 'failed', 'unknown']

@@ -1,0 +1,164 @@
+# =============================================================================
+# Kafka -- single-node KRaft (parity with docker-compose)
+# -----------------------------------------------------------------------------
+# This is the dev/parity topology: one combined controller+broker, PLAINTEXT
+# inside the cluster, exactly like infra/docker/docker-compose.yml.
+#
+# PRODUCTION PATH (3 brokers), pick one:
+#   a) Strimzi operator: replace this file with a Kafka CR + KafkaNodePool
+#      (3 brokers, JBOD storage, TLS listeners, rack awareness). The topic
+#      contract in contracts/topics.yaml assumes replication.factor 3 there.
+#   b) Amazon MSK: see infra/terraform/aws/kafka.tf; then delete this file and
+#      point KAFKA_BOOTSTRAP_SERVERS at the MSK bootstrap string.
+# In both cases the client-facing contract stays the same: in-cluster clients
+# use `kafka:9092` (or the MSK TLS bootstrap) via the env contract.
+# =============================================================================
+apiVersion: v1
+kind: Service
+metadata:
+  name: kafka-headless
+  namespace: pulsestream
+  labels:
+    app.kubernetes.io/name: kafka
+    app.kubernetes.io/part-of: pulsestream
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector:
+    app.kubernetes.io/name: kafka
+  ports:
+    - name: client
+      port: 9092
+      targetPort: client
+    - name: controller
+      port: 9093
+      targetPort: controller
+---
+# Cluster-internal service: in-cluster clients use kafka:9092.
+# EXTERNAL CLIENTS (host-side producers, like compose's localhost:9094):
+#   change type to LoadBalancer (or NodePort) AND add a second listener, e.g.
+#     KAFKA_LISTENERS adds EXTERNAL://:9094
+#     KAFKA_ADVERTISED_LISTENERS adds EXTERNAL://<lb-hostname>:9094
+#   because the PLAINTEXT listener below advertises headless-pod DNS names
+#   that only resolve inside the cluster.
+apiVersion: v1
+kind: Service
+metadata:
+  name: kafka
+  namespace: pulsestream
+  labels:
+    app.kubernetes.io/name: kafka
+    app.kubernetes.io/part-of: pulsestream
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: kafka
+  ports:
+    - name: client
+      port: 9092
+      targetPort: client
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: kafka
+  namespace: pulsestream
+  labels:
+    app.kubernetes.io/name: kafka
+    app.kubernetes.io/component: broker
+    app.kubernetes.io/part-of: pulsestream
+spec:
+  serviceName: kafka-headless
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: kafka
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: kafka
+        app.kubernetes.io/component: broker
+        app.kubernetes.io/part-of: pulsestream
+    spec:
+      terminationGracePeriodSeconds: 60
+      # runAsUser 1000: apache/kafka creates the `appuser` account (uid 1000)
+      # at image build time; pin it so the pod never falls back to root on
+      # /var/lib/kafka/data (the mounted volume).
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        fsGroup: 1000
+      containers:
+        - name: kafka
+          image: apache/kafka:3.8.0
+          securityContext:
+            allowPrivilegeEscalation: false
+            seccompProfile:
+              type: RuntimeDefault
+          ports:
+            - name: client
+              containerPort: 9092
+            - name: controller
+              containerPort: 9093
+          env:
+            - name: KAFKA_NODE_ID
+              value: "1"
+            - name: KAFKA_PROCESS_ROLES
+              value: "broker,controller"
+            - name: KAFKA_LISTENERS
+              value: "PLAINTEXT://:9092,CONTROLLER://:9093"
+            - name: KAFKA_ADVERTISED_LISTENERS
+              value: "PLAINTEXT://kafka-0.kafka-headless.pulsestream.svc.cluster.local:9092"
+            - name: KAFKA_LISTENER_SECURITY_PROTOCOL_MAP
+              value: "PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT"
+            - name: KAFKA_CONTROLLER_LISTENER_NAMES
+              value: "CONTROLLER"
+            - name: KAFKA_CONTROLLER_QUORUM_VOTERS
+              value: "1@kafka-0.kafka-headless.pulsestream.svc.cluster.local:9093"
+            - name: KAFKA_LOG_DIRS
+              value: "/var/lib/kafka/data"
+            # Single broker: replication factors must be 1 (compose parity).
+            # With the 3-broker path these become 3 / 2 via Strimzi/MSK config.
+            - name: KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR
+              value: "1"
+            - name: KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR
+              value: "1"
+            - name: KAFKA_TRANSACTION_STATE_LOG_MIN_ISR
+              value: "1"
+            - name: KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS
+              value: "0"
+            - name: KAFKA_AUTO_CREATE_TOPICS_ENABLE
+              value: "false"
+            - name: KAFKA_CLUSTER_ID
+              valueFrom:
+                secretKeyRef:
+                  name: pulsestream-secrets
+                  key: KAFKA_CLUSTER_ID
+          readinessProbe:
+            tcpSocket:
+              port: client
+            initialDelaySeconds: 30
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket:
+              port: client
+            initialDelaySeconds: 60
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 500m
+              memory: 1Gi
+            limits:
+              cpu: "2"
+              memory: 2Gi
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/kafka/data
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 20Gi

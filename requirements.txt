@@ -1,0 +1,32 @@
+# PulseStream host-side runtime dependencies
+# (producers, api, quality, models, scripts).
+# Flink/Spark jobs carry their own dependency jars — see flink/pom.xml.
+
+confluent-kafka>=2.4,<3
+kafka-python>=2.0,<3
+avro>=1.11,<2
+psycopg[binary]>=3.1,<4
+clickhouse-connect>=0.7
+redis>=5.0,<6
+fastapi>=0.110
+uvicorn[standard]>=0.29
+PyJWT>=2.8,<3
+requests>=2.31
+PyYAML>=6.0
+trino>=0.327
+minio>=7.2
+pandas>=2.2
+numpy>=1.26
+scikit-learn>=1.4
+python-multipart>=0.0.9   # FastAPI OAuth2 form parsing
+websockets>=12.0           # API WebSocket endpoint
+sse-starlette>=2.0         # live feed endpoint
+
+# OpenTelemetry tracing (optional at runtime: shared/telemetry.py degrades
+# gracefully to no-op when these are absent or OTEL endpoint is unset)
+opentelemetry-sdk>=1.24
+opentelemetry-exporter-otlp>=1.24
+opentelemetry-instrumentation-fastapi>=0.45b0
+
+# ML ops (heavier; safe to skip for pure streaming demos)
+mlflow>=2.12
